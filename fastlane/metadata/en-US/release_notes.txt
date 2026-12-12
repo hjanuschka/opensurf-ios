@@ -1,0 +1,1 @@
+Initial EU release of OpenSurf featuring multi-tab browsing, isolated Private Browsing, default third-party cookie blocking, local bookmarks & history, and built-in Web Platform Diagnostics.

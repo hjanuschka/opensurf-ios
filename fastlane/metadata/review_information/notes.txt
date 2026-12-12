@@ -1,0 +1,4 @@
+OpenSurf is a general-purpose web browser distributed solely in the European Union.
+No account or login is required.
+Version 1.0 uses standard WKWebView (no UIWebView, no private APIs) and registers http/https URL schemes in preparation for requesting the Default Browser Entitlement and later the EU Web Browser Engine Entitlement.
+To test: enter any URL or search term in the address bar, tap bookmarks on the start page, test Private Tabs via the tab switcher, or inspect standards support in Settings -> Engine & Web Platform Diagnostics.

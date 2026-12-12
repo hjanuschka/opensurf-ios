@@ -1,0 +1,5 @@
+// Copy to Config/Local.xcconfig (gitignored) and set your EU Apple Developer Team ID.
+// Find your Team ID at https://developer.apple.com/account -> Membership details.
+DEVELOPMENT_TEAM = YOUR_10_CHAR_TEAM_ID
+// Optional: override bundle ID if you use a custom domain
+// PRODUCT_BUNDLE_IDENTIFIER = io.github.hjanuschka.opensurf

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Security Advisories &amp; CVE Resolution Ledger — OpenSurf</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1><a href="index.html">OpenSurf</a> <span class="badge">Security Advisories &amp; CVEs</span></h1>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="security.html">Security / VDP</a>
+      <a href="threat-model.html">Threat Model</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h2>Security Advisories &amp; Resolved CVE Ledger</h2>
+  <p>This public page documents every released version of <strong>OpenSurf</strong>, the exact browser engine and version embedded in that release, and every reported security vulnerability (with associated <strong>CVE-IDs</strong>) resolved in that version.</p>
+  <p>To report a new vulnerability, see our <a href="security.html">Vulnerability Disclosure Policy</a> or email <a href="mailto:helmut@januschka.com">helmut@januschka.com</a>.</p>
+
+  <h2>Release &amp; CVE Matrix</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>App Version (Build)</th>
+        <th>Release Date (UTC)</th>
+        <th>Browser Engine &amp; Version</th>
+        <th>Resolved CVE-IDs</th>
+        <th>Notes / Upstream Reference</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>1.0.0 (1)</code></td>
+        <td>2026-12-12 (Initial EU Submission)</td>
+        <td>System <code>WKWebView</code> (iOS/iPadOS OS-managed WebKit)</td>
+        <td>None (Initial baseline release; engine CVEs patched via Apple iOS Security Releases)</td>
+        <td>Phase 1 EU release. <a href="https://support.apple.com/en-us/100100">Apple Security Releases</a></td>
+      </tr>
+      <tr>
+        <td><code>2.0.0</code> <em>(Planned — Phase 2 BEK)</em></td>
+        <td>Pending EU Web Browser Engine Entitlement</td>
+        <td>Chromium / Blink <code>161.0.8214.0+</code> (via <code>BrowserEngineKit</code>)</td>
+        <td>All Chromium Stable CVEs up to embedded milestone (enumerated per release)</td>
+        <td>Tracked against <a href="https://chromereleases.googleblog.com/">Chrome Releases</a>; updated within &le;15 calendar days of upstream stable release.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>How Upstream Chromium CVEs Are Tracked (Phase 2)</h2>
+  <p>Once Chromium/Blink is embedded under the Web Browser Engine Entitlement, every binary submitted to App Store Connect declares the exact Chromium milestone &amp; patch version (<code>MAJOR.MINOR.BUILD.PATCH</code>) in the submission notes and publishes an entry above listing all resolved Chromium CVE-IDs from the corresponding Chrome Stable Desktop/Mobile security release advisory, along with any OpenSurf-specific security fixes.</p>
+</main>
+<footer>
+  &copy; 2026 Helmut Januschka · OpenSurf EU · <a href="security.html">Vulnerability Disclosure Policy</a>
+</footer>
+</body>
+</html>

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Secure SDLC &amp; Threat Model — OpenSurf</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1><a href="index.html">OpenSurf</a> <span class="badge">Secure SDLC &amp; Threat Model</span></h1>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="security.html">Security / VDP</a>
+      <a href="advisories.html">Advisories</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h2>Secure Software Development Lifecycle (SDLC) &amp; Threat Model</h2>
+  <p>OpenSurf treats <strong>all web content as untrusted and potentially malicious</strong>. This document outlines our secure engineering practices, architecture isolation boundaries, memory safety controls, supply-chain monitoring, and network security posture in compliance with Apple's Web Browser Engine Entitlement Addendum (<code>LYL232</code> §2.3 &amp; §3.1).</p>
+
+  <h2>1. Multi-Process Architecture &amp; Process Separation</h2>
+  <p>In Phase 2 (Chromium/Blink via <code>BrowserEngineKit</code>), OpenSurf strictly isolates untrusted web content across Apple-enforced sandboxed extension processes using Chromium's upstream <code>//content/app/ios/appex/</code> architecture:</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Process / Extension</th>
+        <th>BrowserEngineKit Entitlement</th>
+        <th>Trust Level &amp; Responsibilities</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Host App (Browser Process)</strong></td>
+        <td><code>com.apple.developer.web-browser</code><br><code>com.apple.developer.web-browser-engine.host</code></td>
+        <td>Written in memory-safe <strong>Swift</strong> (UI, address bar, bookmarks, permissions, tab lifecycle). Never parses untrusted HTML/JS/CSS directly.</td>
+      </tr>
+      <tr>
+        <td><strong>WebContent Extension</strong> (<code>content_process.appex</code>)</td>
+        <td><code>com.apple.developer.web-browser-engine.webcontent</code><br><code>com.apple.developer.cs.allow-jit</code></td>
+        <td>Untrusted sandboxed renderer (Blink + V8). Runs strictly without direct network or filesystem access. Supports Lockdown Mode / JIT-disabled execution (V8 <code>--jitless</code> Ignition interpreter).</td>
+      </tr>
+      <tr>
+        <td><strong>Networking Extension</strong> (<code>network_process.appex</code>)</td>
+        <td><code>com.apple.developer.web-browser-engine.networking</code></td>
+        <td>Handles TLS 1.2/1.3 sockets, HTTP/2 &amp; HTTP/3, certificate validation, and partitioned cookie/cache storage.</td>
+      </tr>
+      <tr>
+        <td><strong>Rendering / GPU Extension</strong> (<code>gpu_process.appex</code>)</td>
+        <td><code>com.apple.developer.web-browser-engine.rendering</code></td>
+        <td>Sandboxed Skia/Metal compositing and rasterization isolated from both the host UI and WebContent.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>2. Memory Safety &amp; Exploit Mitigations</h2>
+  <ul>
+    <li><strong>Swift Host Shell:</strong> All OpenSurf application UI, URL parsing, bookmark/history storage, and IPC orchestration glue is written in memory-safe Swift.</li>
+    <li><strong>Chromium / Blink Memory Safety:</strong> Uses upstream Chromium's modern memory-safety hardening including <strong>MiraclePtr (<code>raw_ptr&lt;T&gt;</code>)</strong>, <strong>PartitionAlloc</strong> with heap quarantine, <strong>Rust</strong> components (font parsing via Skrifa/Fontations, QR/PNG/JSON/CSS utilities), and bounds-checked <code>base::span</code> / <code>std::span</code> containers across web-content parsing code.</li>
+    <li><strong>Platform Hardware Mitigations:</strong> Built with modern Apple Silicon / iOS SDK security mitigations including <strong>Pointer Authentication Codes (PAC / arm64e)</strong>, ASLR, hardened allocator metadata, and strict OS Seatbelt sandboxing via <code>BrowserEngineKit</code>.</li>
+    <li><strong>IPC Validation:</strong> All cross-process communication uses strongly-typed, security-reviewed <strong>Chromium Mojo IPC</strong> interfaces with explicit receiver-side validation of untrusted renderer inputs.</li>
+  </ul>
+
+  <h2>3. STRIDE Threat Model (Summary)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Threat</th>
+        <th>Attack Surface</th>
+        <th>Mitigation</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Spoofing (URL / Origin)</strong></td>
+        <td>Address bar, IDN homographs, popups</td>
+        <td>Host-owned Swift address bar with verified origin/TLS indicator; Chromium IDN spoof checks; zero silent redirects.</td>
+      </tr>
+      <tr>
+        <td><strong>Tampering (Data in Transit)</strong></td>
+        <td>MITM / downgrade attacks</td>
+        <td>HTTPS-first mode, TLS 1.2 &amp; TLS 1.3 only (BoringSSL / iOS Network framework), strict certificate verification.</td>
+      </tr>
+      <tr>
+        <td><strong>Information Disclosure</strong></td>
+        <td>Cross-site cookies, side channels, private mode leaks</td>
+        <td>Default 3P cookie blocking, top-level storage partitioning, site isolation, non-persistent Private Browsing stores, zero cross-app sync.</td>
+      </tr>
+      <tr>
+        <td><strong>Elevation of Privilege</strong></td>
+        <td>Renderer RCE / JS engine bug</td>
+        <td>BEK WebContent sandbox, Mojo IPC validation, JIT-off Lockdown Mode fallback, rapid &le;15-day upstream Chromium security updates &amp; &le;30-day active-exploit SLA.</td>
+      </tr>
+      <tr>
+        <td><strong>Supply-Chain Compromise</strong></td>
+        <td>Third-party libraries / build deps</td>
+        <td>Zero third-party CocoaPods/SPM dependencies in Phase 1; automated upstream Chromium security release monitoring, GitHub Dependabot, and signed reproducible builds in Phase 2. No EOL/unmaintained libraries permitted.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>4. Network Security &amp; Root Certificate Store Policy</h2>
+  <ul>
+    <li><strong>TLS Protocols:</strong> OpenSurf enforces modern Transport Layer Security (<strong>TLS 1.2 and TLS 1.3</strong>). Deprecated protocols (SSLv3, TLS 1.0, TLS 1.1) are disabled; any fallback or insecure HTTP connection is clearly indicated to the user.</li>
+    <li><strong>Root Certificate Trust:</strong> Phase 1 uses Apple's iOS SDK <code>SecTrust</code> / system trust store. Phase 2 uses iOS <code>SecTrust</code> and/or the publicly governed <a href="https://www.chromium.org/Home/chromium-security/root-ca-policy/">Chrome Root Program</a>, whose owner participates as a browser / Certificate Consumer member of the <strong>CA/Browser Forum</strong> and publishes its root CA inclusion and incident reporting policies publicly.</li>
+  </ul>
+
+  <h2>5. Functional Standards Baseline (WPT &amp; Test262)</h2>
+  <p>OpenSurf's Phase 2 target engine (Chromium/Blink + V8) continuously exceeds Apple's functional requirements: <strong>&gt;90%</strong> of Web Platform Tests on <a href="https://wpt.fyi/">wpt.fyi</a> and <strong>&gt;95%</strong> of ECMAScript Test262 on Apple Silicon in both standard JIT and <code>--jitless</code> (Lockdown Mode) configurations.</p>
+</main>
+<footer>
+  &copy; 2026 Helmut Januschka · OpenSurf EU · <a href="security.html">Security / VDP</a> · <a href="advisories.html">CVE Advisories</a>
+</footer>
+</body>
+</html>

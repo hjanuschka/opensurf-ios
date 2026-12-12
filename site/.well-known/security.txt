@@ -1,0 +1,5 @@
+Contact: mailto:helmut@januschka.com
+Policy: https://www.januschka.com/opensurf-ios/security.html
+Canonical: https://www.januschka.com/opensurf-ios/.well-known/security.txt
+Preferred-Languages: en, de
+Expires: 2027-12-31T23:59:59.000Z

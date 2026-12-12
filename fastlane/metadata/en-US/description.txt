@@ -1,0 +1,12 @@
+OpenSurf is a clean, lightweight, open-source web browser built for users in the European Union.
+
+Features:
+- Direct, fast browsing with an intuitive address & search bar, swipe back/forward navigation, and pull-to-refresh
+- Multi-tab management with isolated Private Browsing tabs (non-persistent website data store)
+- Default third-party cookie and tracker blocking, plus HTTPS-first navigation
+- Local-only Bookmarks and Browsing History (never synced off-device or shared with other apps)
+- Choice of European and privacy-focused search engines (DuckDuckGo, Ecosia, Qwant, Startpage, Google)
+- Find in Page, Request Desktop Site, and file downloads
+- Built-in Engine & Web Platform Diagnostics ("Engine Lab") for inspecting active browser APIs and standards support
+
+OpenSurf collects zero analytics, zero advertising identifiers, and zero personal data.

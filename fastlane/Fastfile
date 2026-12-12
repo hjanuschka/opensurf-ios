@@ -1,0 +1,366 @@
+default_platform(:ios)
+
+require "json"
+require "net/http"
+require "openssl"
+require "base64"
+require "fileutils"
+
+# Exact ISO-3166 alpha-3 codes for all 27 European Union Member States
+# Required by Apple Web Browser Engine Entitlement Addendum (LYL232 §2.2: EU-only distribution)
+EU27_TERRITORIES = %w[
+  AUT BEL BGR HRV CYP CZE DNK EST FIN FRA DEU GRC HUN
+  IRL ITA LVA LTU LUX MLT NLD POL PRT ROU SVK SVN ESP SWE
+].freeze
+
+def resolved_key_path
+  key_path = ENV["ASC_KEY_FILEPATH"]
+  return nil if key_path.nil? || key_path.strip.empty?
+  File.expand_path(key_path, __dir__)
+end
+
+def asc_api_key_if_configured
+  key_id = ENV["ASC_KEY_ID"]
+  issuer_id = ENV["ASC_ISSUER_ID"]
+  kp = resolved_key_path
+  return nil if [key_id, issuer_id, kp].any? { |v| v.nil? || v.strip.empty? }
+  return nil unless File.exist?(kp)
+
+  app_store_connect_api_key(
+    key_id: key_id,
+    issuer_id: issuer_id,
+    key_filepath: kp,
+    in_house: false
+  )
+end
+
+def make_asc_jwt
+  key_id = ENV["ASC_KEY_ID"]
+  issuer_id = ENV["ASC_ISSUER_ID"]
+  kp = resolved_key_path
+  UI.user_error!("Missing ASC_KEY_ID, ASC_ISSUER_ID, or ASC_KEY_FILEPATH in fastlane/.env") unless key_id && issuer_id && kp && File.exist?(kp)
+
+  b64url = ->(data) { Base64.urlsafe_encode64(data, padding: false) }
+  header = b64url.call({ alg: "ES256", kid: key_id, typ: "JWT" }.to_json)
+  now = Time.now.to_i
+  payload = b64url.call({ iss: issuer_id, iat: now, exp: now + 900, aud: "appstoreconnect-v1" }.to_json)
+  signing_input = "#{header}.#{payload}"
+
+  ec = OpenSSL::PKey.read(File.read(kp))
+  der_sig = ec.dsa_sign_asn1(OpenSSL::Digest::SHA256.digest(signing_input))
+  asn1 = OpenSSL::ASN1.decode(der_sig)
+  r = asn1.value[0].value.to_s(2).rjust(32, "\x00")[-32, 32]
+  s = asn1.value[1].value.to_s(2).rjust(32, "\x00")[-32, 32]
+  "#{signing_input}.#{b64url.call(r + s)}"
+end
+
+def asc_request(method, path, body = nil)
+  jwt = make_asc_jwt
+  uri = URI("https://api.appstoreconnect.apple.com#{path}")
+  klass = {
+    "GET" => Net::HTTP::Get,
+    "POST" => Net::HTTP::Post,
+    "PATCH" => Net::HTTP::Patch,
+    "DELETE" => Net::HTTP::Delete
+  }.fetch(method.upcase)
+
+  req = klass.new(uri)
+  req["Authorization"] = "Bearer #{jwt}"
+  req["Content-Type"] = "application/json" if body
+  req.body = body.to_json if body
+
+  res = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |h| h.request(req) }
+  parsed = res.body && !res.body.empty? ? (JSON.parse(res.body) rescue { "raw" => res.body }) : {}
+  [res.code.to_i, parsed]
+end
+
+def xcodebuild_auth_xcargs
+  kp = resolved_key_path
+  key_id = ENV["ASC_KEY_ID"]
+  issuer_id = ENV["ASC_ISSUER_ID"]
+  if kp && File.exist?(kp) && key_id && !key_id.empty? && issuer_id && !issuer_id.empty?
+    "-allowProvisioningUpdates -authenticationKeyPath '#{kp}' -authenticationKeyID '#{key_id}' -authenticationKeyIssuerID '#{issuer_id}'"
+  else
+    "-allowProvisioningUpdates"
+  end
+end
+
+def save_private_evidence(rel_path, content)
+  full = File.expand_path("../evidence-private/#{rel_path}", __dir__)
+  FileUtils.mkdir_p(File.dirname(full))
+  File.write(full, content)
+  UI.message("Saved private evidence: evidence-private/#{rel_path}")
+end
+
+platform :ios do
+  desc "Generate Xcode project via xcodegen"
+  lane :generate do
+    sh("cd .. && xcodegen generate")
+  end
+
+  desc "Run unit tests & Apple Default Browser compliance tests on Simulator"
+  lane :test do
+    generate
+    scan(
+      project: "OpenSurf.xcodeproj",
+      scheme: "OpenSurf",
+      device: ENV["SIMULATOR_DEVICE"] || "iPhone 18 Pro",
+      derived_data_path: "build/DerivedData",
+      xcargs: "CODE_SIGNING_ALLOWED=NO"
+    )
+  end
+
+  desc "Capture App Store screenshots on iPhone 6.9\" and iPad 13\" simulators"
+  lane :screenshots do
+    generate
+    sh("cd .. && ./scripts/capture_screenshots.sh")
+  end
+
+  desc "Register explicit Bundle ID in Apple Developer Portal via App Store Connect API"
+  lane :register_bundle_id do
+    bundle_id = ENV["APP_IDENTIFIER"] || "io.github.hjanuschka.opensurf"
+    code, existing = asc_request("GET", "/v1/bundleIds?filter[identifier]=#{bundle_id}")
+    UI.user_error!("Failed to query bundleIds: HTTP #{code} #{existing}") unless code == 200
+
+    found = (existing["data"] || []).find { |b| b.dig("attributes", "identifier") == bundle_id }
+    if found
+      UI.success("Bundle ID #{bundle_id} already registered (id=#{found['id']})")
+    else
+      payload = {
+        data: {
+          type: "bundleIds",
+          attributes: {
+            identifier: bundle_id,
+            name: "OpenSurf EU Browser",
+            platform: "IOS"
+          }
+        }
+      }
+      pcode, pres = asc_request("POST", "/v1/bundleIds", payload)
+      UI.user_error!("Failed to register Bundle ID #{bundle_id}: HTTP #{pcode} #{pres}") unless [200, 201].include?(pcode)
+      save_private_evidence("02-appstore-v1/bundle_id_registration.json", JSON.pretty_generate(pres))
+      UI.success("Registered Bundle ID #{bundle_id} (id=#{pres.dig('data', 'id')})")
+    end
+  end
+
+  desc "Register Bundle ID and ensure App Store Connect app record exists"
+  lane :register_app do
+    register_bundle_id
+    bundle_id = ENV["APP_IDENTIFIER"] || "io.github.hjanuschka.opensurf"
+    code, apps = asc_request("GET", "/v1/apps?filter[bundleId]=#{bundle_id}")
+    UI.user_error!("Failed to query apps: HTTP #{code} #{apps}") unless code == 200
+
+    app = (apps["data"] || []).first
+    if app
+      UI.success("App Store Connect record already exists: #{app.dig('attributes', 'name')} (id=#{app['id']})")
+      save_private_evidence("02-appstore-v1/app_record.json", JSON.pretty_generate(app))
+    else
+      UI.message("App record not found via API; attempting `produce`...")
+      produce(
+        username: ENV["APPLE_ID"] || "hjanuschka@gmail.com",
+        app_identifier: bundle_id,
+        app_name: "OpenSurf",
+        language: "English",
+        app_version: "1.0.0",
+        sku: "opensurf-eu-ios-001",
+        team_id: ENV["APPLE_TEAM_ID"],
+        skip_devcenter: true
+      )
+    end
+  end
+
+  desc "Programmatically lock App Store availability strictly to EU-27 via App Store Connect API v2"
+  lane :set_eu_only_availability do
+    bundle_id = ENV["APP_IDENTIFIER"] || "io.github.hjanuschka.opensurf"
+    code, apps = asc_request("GET", "/v1/apps?filter[bundleId]=#{bundle_id}")
+    UI.user_error!("Failed to find app #{bundle_id}: HTTP #{code}") unless code == 200
+    app = (apps["data"] || []).first
+    UI.user_error!("App #{bundle_id} does not exist in App Store Connect yet. Create it first.") unless app
+    app_id = app["id"]
+
+    tcode, terr_resp = asc_request("GET", "/v1/territories?limit=200")
+    UI.user_error!("Failed to list territories: HTTP #{tcode}") unless tcode == 200
+    all_territories = (terr_resp["data"] || []).map { |t| t["id"] }
+    UI.message("Fetched #{all_territories.size} Apple territories; enabling ONLY #{EU27_TERRITORIES.size} EU-27 states...")
+
+    included = []
+    ta_refs = []
+    all_territories.each_with_index do |tid, idx|
+      local_id = "${ta-#{idx}}"
+      is_eu = EU27_TERRITORIES.include?(tid)
+      ta_refs << { type: "territoryAvailabilities", id: local_id }
+      included << {
+        type: "territoryAvailabilities",
+        id: local_id,
+        attributes: {
+          available: is_eu,
+          preOrderEnabled: false
+        },
+        relationships: {
+          territory: {
+            data: { type: "territories", id: tid }
+          }
+        }
+      }
+    end
+
+    payload = {
+      data: {
+        type: "appAvailabilities",
+        attributes: {
+          availableInNewTerritories: false
+        },
+        relationships: {
+          app: {
+            data: { type: "apps", id: app_id }
+          },
+          territoryAvailabilities: {
+            data: ta_refs
+          }
+        }
+      },
+      included: included
+    }
+
+    pcode, pres = asc_request("POST", "/v2/appAvailabilities", payload)
+    save_private_evidence(
+      "02-appstore-v1/eu27_availability_api_response.json",
+      JSON.pretty_generate({ timestamp_utc: Time.now.utc.iso8601, http_status: pcode, app_id: app_id, eu27: EU27_TERRITORIES, response: pres })
+    )
+    UI.user_error!("Failed to set EU-27 availability: HTTP #{pcode} #{pres}") unless [200, 201].include?(pcode)
+
+    UI.success("Locked #{bundle_id} (app_id=#{app_id}) strictly to EU-27 ONLY (availableInNewTerritories=false)!")
+  end
+
+  desc "Unlock signing keychain for headless/SSH builds (uses KEYCHAIN_PASSWORD in gitignored fastlane/.env if set)"
+  lane :unlock_signing_keychain do
+    kc_name = ENV["KEYCHAIN_PATH"] && !ENV["KEYCHAIN_PATH"].empty? ? ENV["KEYCHAIN_PATH"] : "login.keychain-db"
+    kc_full = File.expand_path("~/Library/Keychains/#{kc_name}")
+    kc_pass = ENV["KEYCHAIN_PASSWORD"]
+    if kc_pass && !kc_pass.empty?
+      unlock_keychain(path: kc_full, password: kc_pass)
+      sh("security set-keychain-settings -t 7200 '#{kc_full}' || true", log: false)
+      sh("security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k \"$KEYCHAIN_PASSWORD\" '#{kc_full}' >/dev/null 2>&1 || true", log: false)
+      UI.success("Unlocked keychain #{kc_name} for unattended SSH codesign.")
+    end
+  end
+
+  desc "Build and audit a signed Release IPA (zero-2FA via ASC API Key)"
+  lane :build_ipa do
+    unlock_signing_keychain
+    generate
+    api_key = asc_api_key_if_configured
+    bundle_id = ENV["APP_IDENTIFIER"] || "io.github.hjanuschka.opensurf"
+
+    sigh(
+      api_key: api_key,
+      app_identifier: bundle_id,
+      team_id: ENV["APPLE_TEAM_ID"],
+      readonly: false,
+      output_path: "build/profiles"
+    )
+
+    profile_name = lane_context[SharedValues::SIGH_NAME]
+    build_num = Time.now.utc.strftime("%Y%m%d%H%M")
+    increment_build_number(
+      xcodeproj: "OpenSurf.xcodeproj",
+      build_number: build_num
+    )
+
+    build_app(
+      project: "OpenSurf.xcodeproj",
+      scheme: "OpenSurf",
+      configuration: "Release",
+      export_method: "app-store",
+      output_directory: "build/ipa",
+      output_name: "OpenSurf.ipa",
+      export_options: {
+        method: "app-store-connect",
+        signingStyle: "manual",
+        teamID: ENV["APPLE_TEAM_ID"],
+        provisioningProfiles: {
+          bundle_id => profile_name
+        }
+      },
+      xcargs: "CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Apple Distribution' PROVISIONING_PROFILE_SPECIFIER='#{profile_name}' DEVELOPMENT_TEAM=#{ENV['APPLE_TEAM_ID']}"
+    )
+
+    audit_binary(ipa_path: "build/ipa/OpenSurf.ipa")
+  end
+
+  desc "Build signed Release IPA (zero-2FA via ASC API Key) and upload to TestFlight"
+  lane :beta do
+    api_key = asc_api_key_if_configured
+    build_ipa
+
+    upload_to_testflight(
+      api_key: api_key,
+      ipa: "build/ipa/OpenSurf.ipa",
+      skip_waiting_for_build_processing: true,
+      changelog: "Phase 1 EU browser build (WKWebView + Engine Diagnostics Lab)."
+    )
+  end
+
+  desc "Upload metadata, screenshots & Release build to App Store Connect (defaults to submit:false)"
+  lane :release do |options|
+    api_key = asc_api_key_if_configured
+    submit = options[:submit] == true
+    skip_binary = options[:skip_binary] == true
+    ipa_path = "build/ipa/OpenSurf.ipa"
+
+    if !skip_binary && !File.exist?(File.expand_path("../#{ipa_path}", __dir__))
+      beta
+    end
+
+    review_info = {}
+    if ENV["REVIEW_PHONE"] && !ENV["REVIEW_PHONE"].strip.empty?
+      review_info["phone_number"] = ENV["REVIEW_PHONE"].strip
+    end
+
+    deliver_opts = {
+      api_key: api_key,
+      skip_binary_upload: skip_binary,
+      skip_screenshots: !Dir.exist?(File.expand_path("screenshots/en-US", __dir__)),
+      skip_metadata: false,
+      overwrite_screenshots: true,
+      submit_for_review: submit,
+      automatic_release: false,
+      force: true,
+      precheck_include_in_app_purchases: false,
+      run_precheck_before_submit: false,
+      app_review_information: review_info,
+      submission_information: {
+        add_id_info_uses_idfa: false,
+        export_compliance_uses_encryption: false
+      }
+    }
+    deliver_opts[:ipa] = ipa_path unless skip_binary
+
+    deliver(deliver_opts)
+
+    UI.success(submit ? "Submitted OpenSurf for App Review!" : "Uploaded metadata, screenshots & build to App Store Connect!")
+  end
+
+  desc "Audit built binary for zero UIWebView references and dump embedded entitlements"
+  lane :audit_binary do |options|
+    ipa = options[:ipa_path] || "build/ipa/OpenSurf.ipa"
+    full_ipa = File.expand_path("../#{ipa}", __dir__)
+    if File.exist?(full_ipa)
+      sh(<<~BASH)
+        set -euo pipefail
+        TMP_DIR=$(mktemp -d)
+        trap 'rm -rf "$TMP_DIR"' EXIT
+        unzip -q "#{full_ipa}" -d "$TMP_DIR"
+        BIN="$TMP_DIR/Payload/OpenSurf.app/OpenSurf"
+        if strings "$BIN" | grep -q "UIWebView"; then
+          echo "ERROR: Deprecated UIWebView symbol detected in binary!" >&2
+          exit 1
+        fi
+        echo "OK: Zero UIWebView symbols found in OpenSurf binary."
+        codesign -d --entitlements :- "$TMP_DIR/Payload/OpenSurf.app" 2>/dev/null | tee ../evidence-private/02-appstore-v1/v1_entitlements_dump.plist || true
+      BASH
+    else
+      UI.important("No IPA at #{full_ipa}; run `fastlane beta` first.")
+    end
+  end
+end

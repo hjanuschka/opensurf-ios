@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Hard guardrail to prevent accidental commit of Apple Confidential Info
+# (Web Browser Engine Entitlement Addendum LYL232 §6) or signing credentials/secrets.
+set -euo pipefail
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACM)
+if [[ -z "$STAGED" ]]; then
+  exit 0
+fi
+
+BLOCKED_PATTERNS='^(evidence-private/|Config/Local\.xcconfig$|fastlane/\.env)|(\.(mobileprovision|p12|p8|cer|pem|ipa)$)'
+
+if echo "$STAGED" | grep -Eq "$BLOCKED_PATTERNS"; then
+  echo "ERROR: Pre-commit hook blocked sensitive/confidential file(s):" >&2
+  echo "$STAGED" | grep -E "$BLOCKED_PATTERNS" >&2
+  echo "Keep Apple correspondence & signing keys strictly inside evidence-private/ (gitignored)." >&2
+  exit 1
+fi
+
+# Content-level secret scan on staged diffs (generic patterns, zero hardcoded real IDs)
+STAGED_DIFF=$(git diff --cached -U0 --diff-filter=ACM || true)
+if echo "$STAGED_DIFF" | grep -Eq 'BEGIN (EC |RSA )?PRIVATE KEY|ASC_ISSUER_ID="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"|ASC_KEY_ID="[A-Z0-9]{10}"|KEYCHAIN_PASSWORD="[^"]+'; then
+  echo "ERROR: Pre-commit hook detected private key, keychain password, or App Store Connect API credential in staged content!" >&2
+  exit 1
+fi
+
+exit 0

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — OpenSurf</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1><a href="index.html">OpenSurf</a> <span class="badge">Privacy Policy</span></h1>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="security.html">Security / VDP</a>
+      <a href="advisories.html">Advisories</a>
+      <a href="threat-model.html">Threat Model</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h2>Privacy Policy (EU GDPR &amp; Apple App Store)</h2>
+  <p><strong>Effective Date:</strong> December 12, 2026 &nbsp;|&nbsp; <strong>Data Controller:</strong> Helmut Januschka (EU) &nbsp;|&nbsp; <strong>Contact:</strong> <a href="mailto:helmut@januschka.com">helmut@januschka.com</a></p>
+
+  <div class="card">
+    <strong>Plain-Language Summary:</strong> OpenSurf collects <strong>zero personal data</strong>, embeds <strong>zero analytics or ad SDKs</strong>, operates <strong>zero tracking servers</strong>, and stores all bookmarks, browsing history, and settings strictly on your device.
+  </div>
+
+  <h2>1. Data We Do Not Collect</h2>
+  <ul>
+    <li>We do not collect, transmit, sell, or share your browsing history, search queries, bookmarks, IP address, location, or device identifiers.</li>
+    <li>OpenSurf uses <strong>no</strong> advertising identifiers (IDFA), <strong>no</strong> cross-app tracking, and <strong>no</strong> third-party telemetry frameworks.</li>
+    <li>Your Apple App Privacy declaration is strictly <em>Data Not Collected</em> (<code>NSPrivacyTracking = false</code>).</li>
+  </ul>
+
+  <h2>2. Local On-Device Storage</h2>
+  <ul>
+    <li><strong>Regular Tabs:</strong> Bookmarks, browsing history, and preferences are stored locally inside OpenSurf's iOS sandbox. You can clear all history, cookies, and website caches at any time in <em>Settings &rarr; Clear Browsing History &amp; Website Data</em>.</li>
+    <li><strong>Private Browsing Tabs:</strong> Use an isolated, non-persistent website data store. No history entries, cookies, or site data are persisted once closed.</li>
+    <li><strong>Search Queries:</strong> When you type a search query (rather than a URL), OpenSurf sends that query directly to the search engine you selected in Settings (default: DuckDuckGo; options include EU-based Ecosia, Qwant, Startpage, and Google).</li>
+  </ul>
+
+  <h2>3. Browser Engine Privacy Guarantees (Apple Addendum LYL232 §3.2)</h2>
+  <p>Both in Phase 1 (<code>WKWebView</code>) and Phase 2 (Chromium/Blink via <code>BrowserEngineKit</code>), OpenSurf enforces the following privacy invariants:</p>
+  <ol>
+    <li><strong>Third-Party Cookie Blocking:</strong> Cross-site (third-party) cookies are blocked by default unless the user expressly opts to allow them with informed consent (or as required for popup-to-opener frame compatibility).</li>
+    <li><strong>Storage Partitioning:</strong> Website-observable storage and state (caches, IndexedDB, localStorage, Service Workers, network state) are partitioned per top-level site.</li>
+    <li><strong>Zero Cross-App State Sync:</strong> OpenSurf does not sync cookies or browsing state with any other application (including any other app from the same developer) without explicit user opt-in consent.</li>
+    <li><strong>Device Identifier Protection:</strong> OpenSurf never exposes persistent device identifiers to websites without informed user consent and user activation.</li>
+    <li><strong>App Privacy Report Labeling:</strong> Network connections initiated on behalf of user browsing are properly labeled using iOS App Privacy Report attribution APIs (<code>URLRequest.attribution = .user</code> / Network framework attribution).</li>
+    <li><strong>Web API Consent &amp; User Activation:</strong> Sensitive Web APIs (including clipboard access, fullscreen, camera, microphone, geolocation, and PII-bearing APIs) follow W3C/WHATWG standards requiring informed user activation and/or explicit user permission.</li>
+  </ol>
+
+  <h2>4. Your GDPR Rights</h2>
+  <p>Because OpenSurf processes browsing data exclusively locally on your device and does not collect personal data on developer servers, you retain full direct control over access, export, and erasure directly on your device. For any privacy inquiry under Regulation (EU) 2016/679 (GDPR), email <a href="mailto:helmut@januschka.com">helmut@januschka.com</a>.</p>
+</main>
+<footer>
+  &copy; 2026 Helmut Januschka · OpenSurf EU · <a href="index.html">Back to Home</a>
+</footer>
+</body>
+</html>

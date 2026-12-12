@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vulnerability Disclosure Policy — OpenSurf</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1><a href="index.html">OpenSurf</a> <span class="badge">Vulnerability Disclosure Policy</span></h1>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="advisories.html">Security Advisories (CVEs)</a>
+      <a href="threat-model.html">Threat Model</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h2>Vulnerability Disclosure Policy (VDP)</h2>
+  <p><strong>Last Updated:</strong> December 12, 2026 &nbsp;|&nbsp; <strong>RFC 9116:</strong> <a href=".well-known/security.txt"><code>/.well-known/security.txt</code></a></p>
+  <p>Security is foundational to any web browser. OpenSurf welcomes responsible vulnerability reports from independent security researchers, end users, upstream engine maintainers, and platform vendors (including Apple).</p>
+
+  <h2>1. How to Report a Security Vulnerability</h2>
+  <div class="card">
+    <ul>
+      <li><strong>Primary Security Contact:</strong> <a href="mailto:helmut@januschka.com">helmut@januschka.com</a> (subject prefix: <code>[OpenSurf Security]</code>)</li>
+      <li><strong>Private GitHub Advisory:</strong> <a href="https://github.com/hjanuschka/opensurf-ios/security/advisories/new">Report privately via GitHub Security Advisories</a></li>
+    </ul>
+    <p style="margin-bottom:0;">Please do <strong>not</strong> open public GitHub issues for unpatched security vulnerabilities.</p>
+  </div>
+
+  <h2>2. What Information to Include in Your Report</h2>
+  <p>To help us reproduce, triage, and remediate the issue rapidly, please include:</p>
+  <ul>
+    <li><strong>Affected Versions:</strong> OpenSurf app version &amp; build number (visible in <em>Settings &rarr; App Version</em>) and active engine version (WebKit / Chromium Blink milestone).</li>
+    <li><strong>Environment:</strong> iOS/iPadOS version, device model, and whether Lockdown Mode is enabled.</li>
+    <li><strong>Vulnerability Class &amp; Impact:</strong> e.g., sandbox escape, memory corruption, UXSS, address-bar spoofing, privacy/cookie isolation bypass, TLS validation flaw, or IPC validation bug.</li>
+    <li><strong>Reproduction Steps / PoC:</strong> Minimal HTML/JS test case, crash log (<code>.ips</code>), or step-by-step instructions.</li>
+    <li><strong>Active Exploitation Status:</strong> Whether you are aware of the issue being actively exploited in the wild or publicly disclosed.</li>
+  </ul>
+
+  <h2>3. Response &amp; Remediation SLAs</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Milestone</th>
+        <th>Target SLA</th>
+        <th>Commitment</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Initial Acknowledgement</strong></td>
+        <td>Within <strong>48 hours</strong></td>
+        <td>Written confirmation of receipt and assigned tracking reference.</td>
+      </tr>
+      <tr>
+        <td><strong>Initial Triage &amp; Severity</strong></td>
+        <td>Within <strong>5 business days</strong></td>
+        <td>Validation of reproduction, severity classification (CVSS v3.1), and initial remediation plan.</td>
+      </tr>
+      <tr>
+        <td><strong>Status Updates</strong></td>
+        <td>At least every <strong>7 calendar days</strong></td>
+        <td>Ongoing progress updates until a fixed release is submitted and published.</td>
+      </tr>
+      <tr>
+        <td><strong>Actively Exploited Vulnerabilities</strong></td>
+        <td><strong>&le; 30 calendar days</strong> (emergency hotfix prioritized immediately)</td>
+        <td>Security remediation is prioritized over all new feature development. Where a bridged Web API introduces an unmitigated vulnerability, support for that API will be promptly disabled/removed upon request or discovery.</td>
+      </tr>
+      <tr>
+        <td><strong>Upstream Engine Security Releases</strong></td>
+        <td><strong>&le; 15 calendar days</strong></td>
+        <td>Upon publication of a new stable release of the embedded alternative browser engine (Chromium/Blink), an updated OpenSurf binary embedding the new engine version is submitted to App Store Connect within 15 calendar days.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>4. Coordinated Disclosure &amp; Public Advisories</h2>
+  <p>Once a fix is released, OpenSurf publishes full version-to-CVE resolution mappings on our <a href="advisories.html">Security Advisories &amp; CVE Ledger</a> page so users and auditors can immediately verify which CVE-IDs are resolved in each app and engine release. We follow a standard 90-day coordinated disclosure window (or earlier upon release of a fix / active exploitation).</p>
+
+  <h2>5. Safe Harbor</h2>
+  <p>We will not pursue legal action against researchers who conduct good-faith security testing against their own installations of OpenSurf, avoid accessing other users' data, and report findings privately in accordance with this policy.</p>
+</main>
+<footer>
+  &copy; 2026 Helmut Januschka · OpenSurf EU · <a href="advisories.html">Security Advisories</a> · <a href=".well-known/security.txt">security.txt</a>
+</footer>
+</body>
+</html>

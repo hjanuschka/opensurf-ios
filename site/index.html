@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenSurf — Privacy-First EU Web Browser for iOS &amp; iPadOS</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1><a href="index.html">OpenSurf</a> <span class="badge">EU iOS / iPadOS</span></h1>
+    <nav>
+      <a href="privacy.html">Privacy Policy</a>
+      <a href="security.html">Vulnerability Disclosure</a>
+      <a href="advisories.html">Security Advisories (CVEs)</a>
+      <a href="threat-model.html">SDLC &amp; Threat Model</a>
+      <a href="timeline.html">Timeline</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <div class="card">
+    <h2 style="margin-top:0; border:none;">Open, Standards-Compliant Web Browsing in the European Union</h2>
+    <p><strong>OpenSurf</strong> is an independent, open-source web browser for iOS and iPadOS distributed exclusively in the 27 member states of the European Union. Built with a strict privacy-by-default posture and transparent security engineering, OpenSurf is engineered to support Chromium/Blink via Apple's <code>BrowserEngineKit</code> under the EU Digital Markets Act (DMA).</p>
+    <p><strong>Bundle ID:</strong> <code>io.github.hjanuschka.opensurf</code> &nbsp;|&nbsp; <strong>Maintainer:</strong> Helmut Januschka (EU) &nbsp;|&nbsp; <strong>Contact:</strong> <a href="mailto:helmut@januschka.com">helmut@januschka.com</a></p>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3 style="margin-top:0;">Privacy by Default</h3>
+      <p>Third-party cookies blocked by default, per-site storage partitioning, isolated non-persistent Private Browsing, zero analytics, and zero cross-app state syncing.</p>
+      <a href="privacy.html">Read Privacy Policy &rarr;</a>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0;">Security &amp; VDP</h3>
+      <p>Public vulnerability disclosure policy with 48-hour acknowledgement, 30-day active-exploit mitigation SLA, and 15-day upstream browser engine update commitment.</p>
+      <a href="security.html">Read Security Policy &rarr;</a>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0;">CVE Transparency</h3>
+      <p>Public security advisory ledger mapping every released OpenSurf app version and embedded engine version to resolved CVE-IDs.</p>
+      <a href="advisories.html">View Security Advisories &rarr;</a>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0;">Secure SDLC &amp; Architecture</h3>
+      <p>STRIDE threat model, multi-process isolation (<code>BrowserEngineKit</code>), memory safety (Swift + Chromium MiraclePtr/Rust), modern TLS 1.2/1.3, and supply-chain monitoring.</p>
+      <a href="threat-model.html">Read Threat Model &rarr;</a>
+    </div>
+  </div>
+
+  <h2>Two-Phase Rollout</h2>
+  <ul>
+    <li><strong>Phase 1 (v1.0 / v1.1):</strong> Native SwiftUI + <code>WKWebView</code> EU-only App Store release with Default Browser support (<code>com.apple.developer.web-browser</code>) and built-in Web Platform &amp; Engine Diagnostics.</li>
+    <li><strong>Phase 2 (v2.0 — BrowserEngineKit):</strong> Integration of Chromium/Blink (<code>use_blink = true</code>) across isolated <code>BEWebContentProcess</code>, <code>BENetworkingProcess</code>, and <code>BERenderingProcess</code> app extensions upon approval of Apple's Web Browser Engine Entitlement.</li>
+  </ul>
+</main>
+<footer>
+  &copy; 2026 Helmut Januschka · OpenSurf EU · <a href="https://github.com/hjanuschka/opensurf-ios">Source Code (GitHub)</a> · <a href=".well-known/security.txt">security.txt</a>
+</footer>
+</body>
+</html>

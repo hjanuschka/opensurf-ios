@@ -1,0 +1,35 @@
+# Private legal/regulatory evidence dossier (Apple Addendum §6 confidentiality guardrail)
+evidence-private/
+*.mobileprovision
+*.p12
+*.cer
+*.pem
+*.p8
+AuthKey_*.p8
+Config/Local.xcconfig
+fastlane/.env
+fastlane/.env.*
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/
+fastlane/test_output/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Xcode / Swift
+OpenSurf.xcodeproj/
+DerivedData/
+build/
+.build/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+.DS_Store
+
+# Bundler / Ruby
+vendor/bundle/
+.bundle/
+
+# Temp / scratch
+*.log
+tmp/

@@ -1,0 +1,4 @@
+app_identifier(ENV["APP_IDENTIFIER"] || "io.github.hjanuschka.opensurf")
+apple_id(ENV["APPLE_ID"] || "hjanuschka@gmail.com")
+team_id(ENV["APPLE_TEAM_ID"]) if ENV["APPLE_TEAM_ID"] && !ENV["APPLE_TEAM_ID"].empty?
+itc_team_id(ENV["ITC_TEAM_ID"]) if ENV["ITC_TEAM_ID"] && !ENV["ITC_TEAM_ID"].empty?
