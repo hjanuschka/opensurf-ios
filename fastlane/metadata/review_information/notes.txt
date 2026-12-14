@@ -1,4 +1,24 @@
-OpenSurf is a general-purpose web browser distributed solely in the European Union.
-No account or login is required.
-Version 1.0 uses standard WKWebView (no UIWebView, no private APIs) and registers http/https URL schemes in preparation for requesting the Default Browser Entitlement and later the EU Web Browser Engine Entitlement.
-To test: enter any URL or search term in the address bar, tap bookmarks on the start page, test Private Tabs via the tab switcher, or inspect standards support in Settings -> Engine & Web Platform Diagnostics.
+OpenSurf — App Review Information (Guideline 2.1 Reference)
+
+1. Physical Device Demo Recording: Attached directly in App Store Review Information Attachments (opensurf_physical_device_demo.mp4) (captured on a physical iPhone running the latest iOS, starting from launching OpenSurf on the Home Screen through browsing, tabs, private browsing, bookmarks/history, settings, and Engine Diagnostics). OpenSurf has no account creation/login, no user-generated content platform, and no paid features or In-App Purchases.
+
+2. Purpose, Target Audience & Value:
+OpenSurf is a free, open-source, privacy-first general-purpose web browser for consumers and web developers in the European Union. It provides fast, uncluttered browsing with zero telemetry, default third-party cookie/tracker blocking, isolated non-persistent Private Browsing tabs, local-only bookmarks and history, selectable EU-friendly search engines, and a built-in Engine & Web Platform Diagnostics view for inspecting standards support.
+
+3. Setup & Accessing Main Features:
+No login, account, or sample files are required. Launch OpenSurf directly to the Start Page:
+- Enter any URL or search query in the top address bar, or tap any Start Page bookmark.
+- Use the bottom toolbar for Back, Forward, Share, Bookmarks/History, and Tab Switcher (Normal and isolated Private tabs).
+- Open the "..." menu for Add/Remove Bookmark, Find in Page, Request Desktop Site, New Tab / New Private Tab, Engine Diagnostics, and Settings (default search engine, 3P cookie blocking, HTTPS preference, and Clear Browsing History & Website Data).
+
+4. External Services & Platforms:
+OpenSurf operates no developer backend, analytics, tracking, payment, or AI services. Core web rendering uses Apple's built-in WKWebView (iOS SDK) in v1.0.0. When a user types a search query (not a URL), OpenSurf navigates directly to the user-selected public search engine (DuckDuckGo by default; optional Ecosia, Qwant, Startpage, or Google). Public static compliance/documentation pages (Privacy Policy, Security Policy, Support) and optional WPT Web Samplers are hosted as static HTTPS pages on https://www.januschka.com/.
+
+5. Regional Distribution & Consistency:
+OpenSurf is distributed exclusively in the 27 member states of the European Union (in preparation for requesting Apple's Default Browser Entitlement and EU Web Browser Engine Entitlement). Features and behavior are 100% consistent across all 27 EU member states.
+
+6. Regulated Industry / Protected Third-Party Material:
+Not applicable. OpenSurf is a standard general-purpose web browser using Apple's WKWebView and contains no protected third-party media or regulated financial/medical services. All source code is original open-source Swift code authored by RunUntil Technologies GmbH / Helmut Januschka.
+
+7. In-App Purchases:
+None. OpenSurf is 100% free with no In-App Purchases, subscriptions, or paid content.
