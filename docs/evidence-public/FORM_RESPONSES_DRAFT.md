@@ -7,10 +7,11 @@
 ## Form 1 — Default Browser Entitlement Request (Gate 3)
 
 - **Portal URL**: `https://developer.apple.com/contact/request/default-browser-entitlement/`
-- **Apple ID / Developer Account**: `hjanuschka@gmail.com`
+- **Apple ID / Developer Account**: `hjanuschka@gmail.com` (`RunUntil Technologies GmbH`, EU)
 - **App Name**: `OpenSurf`
 - **Bundle ID**: `io.github.hjanuschka.opensurf`
-- **App Store / TestFlight Link**: *(paste live EU App Store URL or TestFlight public beta link after Gate 2)*
+- **Live EU App Store URL**: `https://apps.apple.com/app/id6846553755`
+- **TestFlight Public Link**: `https://testflight.apple.com/join/pfXcDF3c`
 
 ### Suggested Description / Justification
 > OpenSurf (`io.github.hjanuschka.opensurf`) is a dedicated, privacy-first web browser for iOS and iPadOS distributed exclusively in the European Union.
