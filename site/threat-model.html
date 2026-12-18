@@ -22,7 +22,7 @@
 </header>
 <main>
   <h2>Secure Software Development Lifecycle (SDLC) &amp; Threat Model</h2>
-  <p>OpenSurf treats <strong>all web content as untrusted and potentially malicious</strong>. This document outlines our secure engineering practices, architecture isolation boundaries, memory safety controls, supply-chain monitoring, and network security posture in compliance with Apple's Web Browser Engine Entitlement Addendum (<code>LYL232</code> §2.3 &amp; §3.1).</p>
+  <p>OpenSurf (<code>io.github.hjanuschka.opensurf</code>) and OpenSurf Embed (<code>io.github.hjanuschka.opensurf.embed</code>) treat <strong>all web content as untrusted and potentially malicious</strong>. This document outlines our secure engineering practices, architecture isolation boundaries (including embedded in-app browsing UI controls: majority-screen viewport, visible URL/domain bar, and open-in-default-browser action), memory safety controls, supply-chain monitoring, and network security posture in compliance with Apple's EU Web Browser Engine and Embedded Browser Engine Entitlement Addenda.</p>
 
   <h2>1. Multi-Process Architecture &amp; Process Separation</h2>
   <p>In Phase 2 (Chromium/Blink via <code>BrowserEngineKit</code>), OpenSurf strictly isolates untrusted web content across Apple-enforced sandboxed extension processes using Chromium's upstream <code>//content/app/ios/appex/</code> architecture:</p>
