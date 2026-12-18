@@ -64,6 +64,37 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: OpenSurf
 
+  OpenSurfEmbed:
+    type: application
+    platform: iOS
+    sources:
+      - path: SDK/ChromiumWebView
+      - path: EmbedApp
+    resources:
+      - path: App/Resources/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        INFOPLIST_FILE: EmbedApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: EmbedApp/OpenSurfEmbed.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.hjanuschka.opensurf.embed
+        PRODUCT_NAME: OpenSurfEmbed
+        PRODUCT_MODULE_NAME: OpenSurfEmbed
+    entitlements:
+      path: EmbedApp/OpenSurfEmbed.entitlements
+
+  ChromiumWebViewCompatTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/ChromiumWebViewCompatTests
+    dependencies:
+      - target: OpenSurfEmbed
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/OpenSurfEmbed.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/OpenSurfEmbed"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
 schemes:
   OpenSurf:
     build:
@@ -77,6 +108,20 @@ schemes:
       config: Debug
       targets:
         - name: OpenSurfTests
+    archive:
+      config: Release
+
+  OpenSurfEmbed:
+    build:
+      targets:
+        OpenSurfEmbed: all
+        ChromiumWebViewCompatTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: ChromiumWebViewCompatTests
     archive:
       config: Release
 
