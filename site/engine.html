@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Embedded Browser Engine (Chromium / Blink for iOS) — OpenSurf</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="wrap brand">
+    <h1><a href="index.html">OpenSurf</a> <span class="badge">Alternative Browser Engine</span></h1>
+    <nav>
+      <a href="index.html">Home</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="security.html">Security / VDP</a>
+      <a href="advisories.html">Advisories (CVEs)</a>
+      <a href="threat-model.html">Threat Model</a>
+      <a href="support.html">Support</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <h2>Alternative Browser Engine: Chromium / Blink + V8 for iOS (BrowserEngineKit)</h2>
+  <p>This page documents the alternative browser engine used by <strong>OpenSurf</strong> (<code>io.github.hjanuschka.opensurf</code>) and <strong>OpenSurf Embed</strong> (<code>io.github.hjanuschka.opensurf.embed</code>), including information about the engine developers and how iOS/iPadOS developers can access, build, and embed the engine in their apps.</p>
+
+  <h2>1. Browser Engine Developers &amp; Maintainers</h2>
+  <div class="card">
+    <ul>
+      <li><strong>Upstream Browser Engine:</strong> <a href="https://www.chromium.org/">The Chromium Project</a> — open-source BSD-licensed <strong>Blink</strong> rendering engine and <strong>V8</strong> JavaScript engine (currently targeting upstream milestone <code>161.x</code>, source at <a href="https://chromium.googlesource.com/chromium/src">chromium.googlesource.com/chromium/src</a>).</li>
+      <li><strong>iOS Embedding Package &amp; Distribution Maintainer (EU):</strong> <strong>RunUntil Technologies GmbH</strong> / <strong>Helmut Januschka</strong> (established in the European Union; contact: <a href="mailto:helmut@januschka.com">helmut@januschka.com</a>; public repository: <a href="https://github.com/hjanuschka/opensurf-ios">github.com/hjanuschka/opensurf-ios</a>).</li>
+    </ul>
+  </div>
+
+  <h2>2. How Developers Access &amp; Embed the Engine on iOS / iPadOS</h2>
+  <p>Developers building EU-distributed iOS/iPadOS applications authorized under Apple's <em>Embedded Browser Engine Entitlement</em> or <em>Web Browser Engine Entitlement</em> can access and embed the engine directly from open-source repositories:</p>
+
+  <h3>Step A — Obtain the Source &amp; Build the iOS Blink Framework</h3>
+  <ol>
+    <li>Fetch upstream Chromium for iOS (<code>target_os = ["ios"]</code> via Chromium <code>depot_tools</code> / <code>gclient sync</code>).</li>
+    <li>Configure GN with <code>target_os = "ios"</code>, <code>target_cpu = "arm64"</code>, and <code>use_blink = true</code>, targeting Xcode 26+ / iOS 17.4+ SDK with <code>BrowserEngineKit</code>.</li>
+    <li>Build the core Chromium framework and the three isolated <code>BrowserEngineKit</code> extension targets defined in upstream <code>//content/app/ios/appex/</code>:
+      <ul>
+        <li><strong>WebContent Extension</strong> (<code>BEWebContentProcess</code> / <code>content_process.appex</code>)</li>
+        <li><strong>Networking Extension</strong> (<code>BENetworkingProcess</code> / <code>network_process.appex</code>)</li>
+        <li><strong>Rendering / GPU Extension</strong> (<code>BERenderingProcess</code> / <code>gpu_process.appex</code>)</li>
+      </ul>
+    </li>
+  </ol>
+
+  <h3>Step B — Embed Into an iOS Host App</h3>
+  <ol>
+    <li>Link the compiled Chromium iOS embedding framework and embed the three <code>.appex</code> extensions inside the host app's <code>PlugIns/</code> (<code>Extensions/</code>) bundle directory with matching Apple BrowserEngineKit entitlements.</li>
+    <li>Instantiate the Swift / Objective-C++ embedding view (designed around a familiar <code>WKWebView</code>-compatible API surface and <code>BrowserEngineManaging</code> protocol in <a href="https://github.com/hjanuschka/opensurf-ios">github.com/hjanuschka/opensurf-ios</a>).</li>
+    <li>Present dynamic web content in an in-app browsing view that occupies the majority of the screen, displays the active URL/domain in host-controlled chrome, and provides a one-tap button to open the current URL in the user's system default browser.</li>
+  </ol>
+
+  <h2>3. Standards, Security &amp; Privacy Verification</h2>
+  <ul>
+    <li><strong>Web Platform Tests (WPT):</strong> Upstream Chromium passes <strong>&gt;90%</strong> of subtests on <a href="https://wpt.fyi/">wpt.fyi</a>.</li>
+    <li><strong>ECMAScript Test262 (including Lockdown Mode / JIT-off):</strong> V8 passes <strong>&gt;95%</strong> of Test262 on Apple Silicon in both standard JIT and <code>--jitless</code> (Ignition interpreter) modes.</li>
+    <li><strong>Security &amp; Maintenance:</strong> See our <a href="security.html">Vulnerability Disclosure Policy</a> (&le;30-day active-exploit mitigation SLA, &le;15-calendar-day upstream Chromium update cadence), <a href="advisories.html">Security Advisories &amp; CVE Ledger</a>, and <a href="threat-model.html">Secure SDLC, Threat Model &amp; Root CA/TLS Policy</a>.</li>
+    <li><strong>Privacy Defaults:</strong> Third-party cookies blocked by default, per-site storage partitioning, App Privacy Report labeling, and standard W3C/WHATWG user-activation consent (<a href="privacy.html">Privacy Policy</a>).</li>
+  </ul>
+</main>
+<footer>
+  &copy; 2026 RunUntil Technologies GmbH · Helmut Januschka · <a href="https://github.com/hjanuschka/opensurf-ios">GitHub</a> · <a href=".well-known/security.txt">security.txt</a>
+</footer>
+</body>
+</html>
