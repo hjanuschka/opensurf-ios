@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import OpenSurfEmbed
 
 /// Shared WKWebView-compatibility test suite designed to run identically against
@@ -127,5 +128,35 @@ final class ChromiumWebViewCompatTests: XCTestCase {
 
         let sum = try await webView.evaluateJavaScript("21 + 21") as? Int
         XCTAssertEqual(sum, 42)
+    }
+
+    func testBidirectionalCookieHandoffBetweenBlinkAndWebKit() async throws {
+        try XCTSkipUnless(CRBlinkEngineRegistry.isChromiumWebKitAvailable, "ChromiumWebKit.xcframework not linked")
+        // Ensure Blink runtime is initialized
+        let cfg = CRWebViewConfiguration(engineBackend: .chromiumBlinkBEK)
+        let blinkWV = CRWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        let hostWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first
+        hostWindow?.rootViewController?.view.addSubview(blinkWV)
+        defer { blinkWV.removeFromSuperview() }
+
+        let wkStore = WKWebsiteDataStore.default().httpCookieStore
+        let testCookie = HTTPCookie(properties: [
+            .name: "opensurf_handoff_test",
+            .value: "mode2_cookie_sync_ok",
+            .domain: "example.eu",
+            .path: "/",
+        ])!
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            wkStore.setCookie(testCookie) { cont.resume() }
+        }
+
+        let synced = await CRBlinkEngineRegistry.syncCookies(from: .webkit, to: .chromiumBlinkBEK)
+        XCTAssertGreaterThanOrEqual(synced, 1)
+
+        let syncedBack = await CRBlinkEngineRegistry.syncCookies(from: .chromiumBlinkBEK, to: .webkit)
+        XCTAssertGreaterThanOrEqual(syncedBack, 1)
     }
 }

@@ -29,6 +29,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
 
     public func switchBackend(to backend: CREngineBackend) {
         guard backend != activeBackend else { return }
+        let previousBackend = activeBackend
         let resumeURL = currentURL ?? webView.url
         webView.navigationDelegate = nil
         let cfg = CRWebViewConfiguration(engineBackend: backend)
@@ -40,8 +41,12 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
         self.canGoBack = false
         self.canGoForward = false
         self.webViewID = UUID()
-        if let resumeURL {
-            load(resumeURL)
+
+        Task { @MainActor in
+            await CRBlinkEngineRegistry.syncCookies(from: previousBackend, to: backend)
+            if let resumeURL {
+                self.load(resumeURL)
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import WebKit
 
 #if canImport(ChromiumWebKit)
 import ChromiumWebKit
@@ -223,6 +224,43 @@ public extension CRBlinkEngineRegistry {
         if adapterFactory == nil {
             CWKBlinkEngineAdapter.register()
         }
+        #endif
+    }
+
+    /// Mode 2 Bidirectional Cookie Handoff between `WKHTTPCookieStore` and
+    /// `CWKHTTPCookieStore` during zero-restart engine switching.
+    @discardableResult
+    static func syncCookies(from source: CREngineBackend, to target: CREngineBackend) async -> Int {
+        guard source != target else { return 0 }
+        #if canImport(ChromiumWebKit)
+        let wkStore = WKWebsiteDataStore.default().httpCookieStore
+        let cwkStore = CWKWebsiteDataStore.default().httpCookieStore
+        switch (source, target) {
+        case (.chromiumBlinkBEK, .webkit):
+            let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+                cwkStore.getAllCookies { cont.resume(returning: $0) }
+            }
+            for c in cookies {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    wkStore.setCookie(c) { cont.resume() }
+                }
+            }
+            return cookies.count
+        case (.webkit, .chromiumBlinkBEK):
+            let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+                wkStore.getAllCookies { cont.resume(returning: $0) }
+            }
+            for c in cookies {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    cwkStore.setCookie(c) { cont.resume() }
+                }
+            }
+            return cookies.count
+        default:
+            return 0
+        }
+        #else
+        return 0
         #endif
     }
 }
