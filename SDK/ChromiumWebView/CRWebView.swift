@@ -55,6 +55,7 @@ public final class CRWebView: UIView {
         super.init(frame: frame)
         backgroundColor = .systemBackground
 
+        CRBlinkEngineRegistry.registerDefaultIfNeeded()
         if resolvedConfig.engineBackend == .chromiumBlinkBEK,
            let factory = CRBlinkEngineRegistry.adapterFactory {
             let adapter = factory(resolvedConfig, self)

@@ -67,24 +67,56 @@ targets:
   OpenSurfEmbed:
     type: application
     platform: iOS
+    deploymentTarget: "18.0"
     sources:
       - path: SDK/ChromiumWebView
       - path: EmbedApp
-    resources:
       - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/resources/chromium_webkit.pak
+        buildPhase: resources
+      - path: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/resources/icudtl.dat
+        buildPhase: resources
+    dependencies:
+      - framework: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/ChromiumWebKit.xcframework
+        embed: true
     settings:
       base:
         INFOPLIST_FILE: EmbedApp/Info.plist
-        CODE_SIGN_ENTITLEMENTS: EmbedApp/OpenSurfEmbed.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": EmbedApp/OpenSurfEmbed.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": EmbedApp/OpenSurfEmbed-Simulator.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: io.github.hjanuschka.opensurf.embed
         PRODUCT_NAME: OpenSurfEmbed
         PRODUCT_MODULE_NAME: OpenSurfEmbed
-    entitlements:
-      path: EmbedApp/OpenSurfEmbed.entitlements
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "/Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK"
+    postBuildScripts:
+      - name: Embed BrowserEngineKit Helper Extensions
+        script: |
+          set -euo pipefail
+          EXT_DIR="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Extensions"
+          mkdir -p "$EXT_DIR"
+          if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
+            SRC_EXT="/Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/appex/simulator"
+          else
+            SRC_EXT="/Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/appex/device"
+          fi
+          SIGN_ID="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+          for pair in "cwk_content_process.appex:content-process" "cwk_gpu_process.appex:gpu-process" "cwk_network_process.appex:network-process"; do
+            ext="${pair%%:*}"
+            suffix="${pair##*:}"
+            rm -rf "$EXT_DIR/$ext"
+            cp -R "$SRC_EXT/$ext" "$EXT_DIR/$ext"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.${suffix}" "$EXT_DIR/$ext/Info.plist"
+            /usr/bin/codesign --force --sign "$SIGN_ID" --timestamp=none "$EXT_DIR/$ext"
+          done
 
   ChromiumWebViewCompatTests:
     type: bundle.unit-test
     platform: iOS
+    deploymentTarget: "18.0"
     sources:
       - path: Tests/ChromiumWebViewCompatTests
     dependencies:

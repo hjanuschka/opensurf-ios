@@ -40,6 +40,13 @@ final class ChromiumWebViewCompatTests: XCTestCase {
         let cfg = CRWebViewConfiguration(engineBackend: .webkit)
         cfg.websiteDataStore = .nonPersistent()
         let webView = CRWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        let hostWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first
+        hostWindow?.rootViewController?.view.addSubview(webView)
+        defer { webView.removeFromSuperview() }
+
         let nav = NavigationRecorder()
         let finished = expectation(description: "didFinish")
         nav.finishExpectation = finished
@@ -50,7 +57,8 @@ final class ChromiumWebViewCompatTests: XCTestCase {
 
         XCTAssertTrue(nav.didStart)
         XCTAssertTrue(nav.didFinish)
-        XCTAssertEqual(webView.title, "CompatTest")
+        let docTitle = try await webView.evaluateJavaScript("document.title") as? String
+        XCTAssertEqual(docTitle, "CompatTest")
 
         let sum = try await webView.evaluateJavaScript("21 + 21") as? Int
         XCTAssertEqual(sum, 42)
@@ -88,5 +96,36 @@ final class ChromiumWebViewCompatTests: XCTestCase {
         // Apple's Embedded Browser Engine rules require NOT holding Default Browser capability
         XCTAssertFalse(allSchemes.contains("http"), "Embedded app must NOT claim default browser http scheme")
         XCTAssertFalse(allSchemes.contains("https"), "Embedded app must NOT claim default browser https scheme")
+    }
+
+    func testChromiumBlinkBEKBackendLoadAndEvaluateJavaScript() async throws {
+        try XCTSkipUnless(CRBlinkEngineRegistry.isChromiumWebKitAvailable, "ChromiumWebKit.xcframework not linked")
+        let cfg = CRWebViewConfiguration(engineBackend: .chromiumBlinkBEK)
+        cfg.websiteDataStore = .nonPersistent()
+        let webView = CRWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        XCTAssertEqual(webView.activeBackend, .chromiumBlinkBEK)
+
+        // Attach to key window so Blink frame lifecycle ticks in XCTest host
+        let hostWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first
+        hostWindow?.rootViewController?.view.addSubview(webView)
+        defer { webView.removeFromSuperview() }
+
+        let nav = NavigationRecorder()
+        let finished = expectation(description: "blink didFinish")
+        nav.finishExpectation = finished
+        webView.navigationDelegate = nav
+
+        webView.loadHTMLString("<!doctype html><html><head><title>BlinkCompat</title></head><body><h1>Blink</h1></body></html>", baseURL: URL(string: "https://example.eu/"))
+        await fulfillment(of: [finished], timeout: 10.0)
+
+        XCTAssertTrue(nav.didStart)
+        XCTAssertTrue(nav.didFinish)
+        XCTAssertEqual(webView.title, "BlinkCompat")
+
+        let sum = try await webView.evaluateJavaScript("21 + 21") as? Int
+        XCTAssertEqual(sum, 42)
     }
 }

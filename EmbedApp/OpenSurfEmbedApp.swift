@@ -12,16 +12,37 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
     @Published public var isLoading: Bool = false
     @Published public var canGoBack: Bool = false
     @Published public var canGoForward: Bool = false
-    @Published public var activeBackend: CREngineBackend = .webkit
+    @Published public var activeBackend: CREngineBackend
+    @Published public var webViewID: UUID = UUID()
 
-    public let webView: CRWebView
+    public private(set) var webView: CRWebView
 
-    public init(backend: CREngineBackend = .webkit) {
+    public init(backend: CREngineBackend? = nil) {
+        let initialBackend = backend ?? (CRBlinkEngineRegistry.isChromiumWebKitAvailable ? .chromiumBlinkBEK : .webkit)
+        let cfg = CRWebViewConfiguration(engineBackend: initialBackend)
+        cfg.blockThirdPartyCookiesByDefault = true
+        let wv = CRWebView(configuration: cfg)
+        self.webView = wv
+        self.activeBackend = wv.activeBackend
+        self.webView.navigationDelegate = self
+    }
+
+    public func switchBackend(to backend: CREngineBackend) {
+        guard backend != activeBackend else { return }
+        let resumeURL = currentURL ?? webView.url
+        webView.navigationDelegate = nil
         let cfg = CRWebViewConfiguration(engineBackend: backend)
         cfg.blockThirdPartyCookiesByDefault = true
-        self.webView = CRWebView(configuration: cfg)
-        self.activeBackend = webView.activeBackend
-        self.webView.navigationDelegate = self
+        let newWV = CRWebView(configuration: cfg)
+        newWV.navigationDelegate = self
+        self.webView = newWV
+        self.activeBackend = newWV.activeBackend
+        self.canGoBack = false
+        self.canGoForward = false
+        self.webViewID = UUID()
+        if let resumeURL {
+            load(resumeURL)
+        }
     }
 
     public func load(_ url: URL) {
@@ -61,15 +82,28 @@ public struct CRWebViewRepresentable: UIViewRepresentable {
 public struct OpenSurfEmbedRootView: View {
     @StateObject private var controller = EmbeddedBrowserController()
     @State private var urlInput: String = "https://www.januschka.com/ios-samplers/"
+    @State private var didApplyLaunchArg: Bool = false
+
+    private let runUntilAmber = Color(red: 1.0, green: 193.0 / 255.0, blue: 7.0 / 255.0)
 
     private let curatedLinks: [(String, String)] = [
-        ("WPT Web Platform Samplers", "https://www.januschka.com/ios-samplers/"),
+        ("WPT Web Platform Samplers (14/14)", "https://www.januschka.com/ios-samplers/"),
+        ("Speedometer 3.1 Benchmark", "https://browserbench.org/Speedometer3.1/"),
         ("OpenSurf Engine Architecture", "https://www.januschka.com/opensurf-ios/engine.html"),
         ("MDN Web Docs", "https://developer.mozilla.org/"),
         ("Web Platform Tests (wpt.fyi)", "https://wpt.fyi/")
     ]
 
     public init() {}
+
+    private var engineBadgeText: String {
+        if controller.activeBackend == .chromiumBlinkBEK {
+            let ver = CRBlinkEngineRegistry.chromiumVersion ?? "162"
+            let jit = CRBlinkEngineRegistry.isBlinkJITEnabled ? "JIT" : "JITless"
+            return "Blink \(ver) · \(jit)"
+        }
+        return "Apple WKWebView"
+    }
 
     public var body: some View {
         NavigationStack {
@@ -99,20 +133,60 @@ public struct OpenSurfEmbedRootView: View {
                 .padding(.vertical, 9)
                 .background(Color(.secondarySystemBackground))
 
+                // Live Dual-Engine Switcher (Chromium Blink BEK vs Apple WKWebView)
+                HStack(spacing: 8) {
+                    Text(engineBadgeText)
+                        .font(.system(.caption2, design: .monospaced).weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            controller.activeBackend == .chromiumBlinkBEK
+                                ? Color(red: 0.07, green: 0.07, blue: 0.07)
+                                : Color.secondary.opacity(0.18)
+                        )
+                        .foregroundStyle(
+                            controller.activeBackend == .chromiumBlinkBEK
+                                ? runUntilAmber
+                                : Color.primary
+                        )
+                        .clipShape(Capsule())
+
+                    Spacer()
+
+                    Picker("Engine", selection: Binding(
+                        get: { controller.activeBackend },
+                        set: { controller.switchBackend(to: $0) }
+                    )) {
+                        Text("Blink BEK").tag(CREngineBackend.chromiumBlinkBEK)
+                        Text("WebKit").tag(CREngineBackend.webkit)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 180)
+                    .disabled(!CRBlinkEngineRegistry.isChromiumWebKitAvailable)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(.tertiarySystemBackground))
+
                 if controller.isLoading {
                     ProgressView()
                         .progressViewStyle(.linear)
+                        .tint(runUntilAmber)
                         .frame(height: 2)
                 }
 
                 // Mandatory EBE Rule #1: embedded browser viewport occupies majority of screen
                 if controller.currentURL != nil {
                     CRWebViewRepresentable(webView: controller.webView)
+                        .id(controller.webViewID)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
                         Section("OpenSurf Embed (EU In-App Browsing PoC)") {
-                            LabeledContent("Active Backend", value: controller.activeBackend.rawValue)
+                            LabeledContent("Active Backend", value: engineBadgeText)
+                            LabeledContent("ChromiumWebKit Linked", value: CRBlinkEngineRegistry.isChromiumWebKitAvailable ? "Yes (4-Process BEK)" : "No (WebKit Fallback)")
                             LabeledContent("Default Browser Entitlement", value: "None (Embedded Only)")
                         }
                         Section("Load in Embedded Browser") {
@@ -151,6 +225,21 @@ public struct OpenSurfEmbedRootView: View {
                     Text(controller.currentURL?.host ?? "OpenSurf Embed")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
+                }
+            }
+            .onAppear {
+                guard !didApplyLaunchArg else { return }
+                didApplyLaunchArg = true
+                for arg in ProcessInfo.processInfo.arguments {
+                    if arg.hasPrefix("--auto-url=") {
+                        let raw = String(arg.dropFirst("--auto-url=".count))
+                        if let u = URL(string: raw) {
+                            urlInput = raw
+                            controller.load(u)
+                        }
+                    } else if arg == "--engine=webkit" {
+                        controller.switchBackend(to: .webkit)
+                    }
                 }
             }
         }
