@@ -131,6 +131,7 @@ public final class CRWebViewConfiguration {
 @MainActor
 public protocol CRBlinkEngineAdapter: AnyObject {
     var rootView: UIView { get }
+    var scrollView: UIScrollView? { get }
     var url: URL? { get }
     var title: String? { get }
     var isLoading: Bool { get }

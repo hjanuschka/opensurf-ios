@@ -14,6 +14,7 @@ public final class CWKBlinkEngineAdapter: NSObject, CRBlinkEngineAdapter {
     private var messageProxies: [String: CWKMessageProxy] = [:]
 
     public var rootView: UIView { webView }
+    public var scrollView: UIScrollView? { webView.scrollView }
     public var url: URL? { webView.url }
     public var title: String? { webView.title }
     public var isLoading: Bool { webView.isLoading }

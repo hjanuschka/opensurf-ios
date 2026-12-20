@@ -67,6 +67,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
     @Published public var lastCookieSyncNotice: String?
 
     public private(set) var webView: CRWebView
+    private var refreshControl: UIRefreshControl?
 
     public init(backend: CREngineBackend? = nil) {
         let initialBackend = backend ?? (CRBlinkEngineRegistry.isChromiumWebKitAvailable ? .chromiumBlinkBEK : .webkit)
@@ -76,6 +77,20 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
         self.webView = wv
         self.activeBackend = wv.activeBackend
         self.webView.navigationDelegate = self
+        attachRefreshControl(to: wv)
+    }
+
+    private func attachRefreshControl(to wv: CRWebView) {
+        guard let sv = wv.scrollView else { return }
+        let rc = UIRefreshControl()
+        rc.tintColor = UIColor(red: 1.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0, alpha: 1.0)
+        rc.addAction(UIAction { [weak self] _ in
+            self?.webView.reload()
+        }, for: .valueChanged)
+        sv.bounces = true
+        sv.alwaysBounceVertical = true
+        sv.refreshControl = rc
+        self.refreshControl = rc
     }
 
     public func switchBackend(to backend: CREngineBackend) {
@@ -83,10 +98,12 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
         let previousBackend = activeBackend
         let resumeURL = currentURL ?? webView.url
         webView.navigationDelegate = nil
+        refreshControl?.endRefreshing()
         let cfg = CRWebViewConfiguration(engineBackend: backend)
         cfg.blockThirdPartyCookiesByDefault = true
         let newWV = CRWebView(configuration: cfg)
         newWV.navigationDelegate = self
+        attachRefreshControl(to: newWV)
         self.webView = newWV
         self.activeBackend = newWV.activeBackend
         self.canGoBack = false
@@ -109,6 +126,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
 
     public func goHome() {
         webView.stopLoading()
+        refreshControl?.endRefreshing()
         currentURL = nil
         currentTitle = ""
         isLoading = false
@@ -128,6 +146,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
 
     public func webView(_ webView: CRWebView, didFinish url: URL?) {
         isLoading = false
+        refreshControl?.endRefreshing()
         currentURL = url ?? webView.url
         currentTitle = webView.title ?? ""
         canGoBack = webView.canGoBack
@@ -136,6 +155,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
 
     public func webView(_ webView: CRWebView, didFailWithError error: Error) {
         isLoading = false
+        refreshControl?.endRefreshing()
     }
 }
 

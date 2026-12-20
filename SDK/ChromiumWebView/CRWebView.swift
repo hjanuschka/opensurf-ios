@@ -14,6 +14,10 @@ public final class CRWebView: UIView {
     private var blinkAdapter: CRBlinkEngineAdapter?
     private var messageProxies: [String: WKMessageProxy] = [:]
 
+    public var scrollView: UIScrollView? {
+        blinkAdapter?.scrollView ?? wkWebView?.scrollView
+    }
+
     public var url: URL? {
         blinkAdapter?.url ?? wkWebView?.url
     }
