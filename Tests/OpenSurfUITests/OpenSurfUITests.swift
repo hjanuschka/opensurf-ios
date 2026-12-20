@@ -92,6 +92,57 @@ final class OpenSurfUITests: XCTestCase {
         sleep(2)
     }
 
+    @MainActor
+    func testCP24NativeFeaturesShowcase() throws {
+        let demoURL = ProcessInfo.processInfo.environment["SHOWCASE_DEMO_URL"]
+            ?? "http://127.0.0.1:8767/page1"
+        let embedApp = XCUIApplication(bundleIdentifier: "io.github.hjanuschka.opensurf.embed")
+        embedApp.launchArguments = ["--auto-url=\(demoURL)"]
+        embedApp.launch()
+
+        // 1. Wait for Page 1 to load, then pull-to-refresh to trigger native amber UIRefreshControl!
+        sleep(3)
+        let pullTop = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.28))
+        let pullBottom = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.72))
+        pullTop.press(forDuration: 0.05, thenDragTo: pullBottom, withVelocity: .slow, thenHoldForDuration: 0.4)
+        sleep(2)
+
+        // 2. Tap the big link to navigate to Page 2 (watch the top URL bar auto-sync to /page2!)
+        let tapCenter = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.53))
+        tapCenter.tap()
+        sleep(3)
+
+        // 3. Open native iOS UIFindInteraction search bar via the magnifying glass toolbar button and search "Blink"
+        let findBtn = embedApp.buttons["findInPageButton"]
+        if findBtn.waitForExistence(timeout: 3) {
+            findBtn.tap()
+            sleep(1)
+            let searchField = embedApp.searchFields.firstMatch.exists
+                ? embedApp.searchFields.firstMatch
+                : embedApp.textFields["Find"]
+            if searchField.waitForExistence(timeout: 3) {
+                searchField.typeText("Blink")
+                sleep(2)
+            }
+            let closeBtn = embedApp.buttons["Dismiss"].exists
+                ? embedApp.buttons["Dismiss"]
+                : (embedApp.buttons["Close"].exists ? embedApp.buttons["Close"] : embedApp.buttons["Done"])
+            if closeBtn.waitForExistence(timeout: 2) {
+                closeBtn.tap()
+                sleep(1)
+            } else {
+                embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.61)).tap()
+                sleep(1)
+            }
+        }
+
+        // 4. Interactive left-edge swipe back to Page 1 (URL bar syncs back to /page1 with -30% GPU parallax!)
+        let leftEdge = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.50))
+        let commitBack = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.50))
+        leftEdge.press(forDuration: 0.04, thenDragTo: commitBack, withVelocity: .slow, thenHoldForDuration: 0.7)
+        sleep(2)
+    }
+
     private func saveScreenshot(name: String, outDir: String?) {
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)

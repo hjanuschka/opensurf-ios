@@ -87,6 +87,9 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
         rc.addAction(UIAction { [weak self] _ in
             self?.webView.reload()
         }, for: .valueChanged)
+        let darkBg = UIColor(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1.0)
+        wv.backgroundColor = darkBg
+        sv.backgroundColor = darkBg
         sv.bounces = true
         sv.alwaysBounceVertical = true
         sv.refreshControl = rc
@@ -318,6 +321,7 @@ public struct OpenSurfEmbedRootView: View {
                     toolbarIcon("magnifyingglass", enabled: controller.currentURL != nil) {
                         controller.webView.findInteraction?.presentFindNavigator(showingReplace: false)
                     }
+                    .accessibilityIdentifier("findInPageButton")
                     toolbarIcon("square.grid.2x2", enabled: controller.currentURL != nil) {
                         controller.goHome()
                     }
@@ -349,6 +353,11 @@ public struct OpenSurfEmbedRootView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onChange(of: controller.currentURL) { _, newURL in
+            if let s = newURL?.absoluteString, !s.isEmpty {
+                urlInput = s
+            }
+        }
         .onAppear {
             guard !didApplyLaunchArg else { return }
             didApplyLaunchArg = true

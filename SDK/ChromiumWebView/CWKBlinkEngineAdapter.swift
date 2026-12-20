@@ -169,6 +169,14 @@ extension CWKBlinkEngineAdapter: CWKNavigationDelegate {
 
     public func webView(
         _ webView: CWKWebView,
+        didCommit navigation: CWKNavigation!
+    ) {
+        guard let owner else { return }
+        owner.navigationDelegate?.webView(owner, didStartProvisionalNavigation: webView.url)
+    }
+
+    public func webView(
+        _ webView: CWKWebView,
         didFinish navigation: CWKNavigation!
     ) {
         guard let owner else { return }
