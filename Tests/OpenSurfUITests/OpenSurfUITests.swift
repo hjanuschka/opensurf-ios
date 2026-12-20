@@ -59,6 +59,39 @@ final class OpenSurfUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testInteractiveSwipeBackForwardDemo() throws {
+        let demoURL = ProcessInfo.processInfo.environment["SWIPE_DEMO_URL"]
+            ?? "http://127.0.0.1:8766/page1"
+        let embedApp = XCUIApplication(bundleIdentifier: "io.github.hjanuschka.opensurf.embed")
+        embedApp.launchArguments = ["--auto-url=\(demoURL)"]
+        embedApp.launch()
+
+        // 1. Let Page 1 load & capture its GPU preview snapshot, then tap the big
+        //    real <a href="/page2"> button so Chromium creates a true back-history entry!
+        sleep(3)
+        let tapCenter = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.62))
+        tapCenter.tap()
+        sleep(3)
+
+        // 2. Half-way peek from left edge (shows Page 1 sliding out with -30% parallax & shadow, then springs back)
+        let leftEdge = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.50))
+        let peekPoint = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.50))
+        leftEdge.press(forDuration: 0.04, thenDragTo: peekPoint, withVelocity: .slow, thenHoldForDuration: 0.6)
+        sleep(1)
+
+        // 3. Full interactive left-edge swipe back to Page 1 (pauses mid-slide at 68% so visual slide is unmistakable!)
+        let commitBack = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.50))
+        leftEdge.press(forDuration: 0.04, thenDragTo: commitBack, withVelocity: .slow, thenHoldForDuration: 0.8)
+        sleep(2)
+
+        // 4. Full interactive right-edge swipe forward back to Page 2!
+        let rightEdge = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.50))
+        let commitFwd = embedApp.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.50))
+        rightEdge.press(forDuration: 0.04, thenDragTo: commitFwd, withVelocity: .slow, thenHoldForDuration: 0.8)
+        sleep(2)
+    }
+
     private func saveScreenshot(name: String, outDir: String?) {
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
