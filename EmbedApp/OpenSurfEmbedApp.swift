@@ -315,6 +315,9 @@ public struct OpenSurfEmbedRootView: View {
                     toolbarIcon("arrow.clockwise", enabled: controller.currentURL != nil) {
                         controller.webView.reload()
                     }
+                    toolbarIcon("magnifyingglass", enabled: controller.currentURL != nil) {
+                        controller.webView.findInteraction?.presentFindNavigator(showingReplace: false)
+                    }
                     toolbarIcon("square.grid.2x2", enabled: controller.currentURL != nil) {
                         controller.goHome()
                     }

@@ -15,6 +15,7 @@ public final class CWKBlinkEngineAdapter: NSObject, CRBlinkEngineAdapter {
 
     public var rootView: UIView { webView }
     public var scrollView: UIScrollView? { webView.scrollView }
+    public var findInteraction: UIFindInteraction? { webView.findInteraction }
     public var url: URL? { webView.url }
     public var title: String? { webView.title }
     public var isLoading: Bool { webView.isLoading }
@@ -57,6 +58,35 @@ public final class CWKBlinkEngineAdapter: NSObject, CRBlinkEngineAdapter {
 
         self.webView.navigationDelegate = self
         self.webView.allowsBackForwardNavigationGestures = true
+        self.webView.isFindInteractionEnabled = true
+
+        if configuration.blockThirdPartyCookiesByDefault || !configuration.userContentController.contentRuleListsJSON.isEmpty {
+            let ucc = cwkConfig.userContentController
+            let extra = configuration.userContentController.contentRuleListsJSON
+            let block3p = configuration.blockThirdPartyCookiesByDefault
+            Task { @MainActor in
+                let store = CWKContentRuleListStore.default()
+                if block3p {
+                    let defaultJSON = """
+                    [{"trigger":{"url-filter":".*","load-type":["third-party"]},"action":{"type":"block-cookies"}}]
+                    """
+                    store.compileContentRuleList(
+                        forIdentifier: "io.github.hjanuschka.crwebview.3pcookies.v1",
+                        encodedContentRuleList: defaultJSON
+                    ) { list, _ in
+                        if let list { ucc.add(list) }
+                    }
+                }
+                for item in extra {
+                    store.compileContentRuleList(
+                        forIdentifier: item.identifier,
+                        encodedContentRuleList: item.json
+                    ) { list, _ in
+                        if let list { ucc.add(list) }
+                    }
+                }
+            }
+        }
     }
 
     public func load(_ request: URLRequest) {

@@ -18,6 +18,10 @@ public final class CRWebView: UIView {
         blinkAdapter?.scrollView ?? wkWebView?.scrollView
     }
 
+    public var findInteraction: UIFindInteraction? {
+        blinkAdapter?.findInteraction ?? wkWebView?.findInteraction
+    }
+
     public var url: URL? {
         blinkAdapter?.url ?? wkWebView?.url
     }
@@ -111,6 +115,7 @@ public final class CRWebView: UIView {
         let wv = WKWebView(frame: .zero, configuration: wkConfig)
         wv.navigationDelegate = self
         wv.allowsBackForwardNavigationGestures = true
+        wv.isFindInteractionEnabled = true
         wv.isInspectable = true
 
         if cfg.blockThirdPartyCookiesByDefault {
