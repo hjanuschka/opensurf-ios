@@ -113,6 +113,16 @@ targets:
             /usr/bin/codesign --force --sign "$SIGN_ID" --timestamp=none "$EXT_DIR/$ext"
           done
 
+          # Bundle optional unpacked MV3 Web Extensions (uBlock Origin Lite + Blink HUD) if present locally
+          MV3_DST="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/MV3Extensions"
+          rm -rf "$MV3_DST"
+          mkdir -p "$MV3_DST"
+          for src in "/Users/hjanuschka/bke-work/demos/extensions/ubol-mv3" "/Users/hjanuschka/bke-work/demos/split-arena/sample_mv3_ext"; do
+            if [ -d "$src" ]; then
+              cp -R "$src" "$MV3_DST/$(basename "$src")"
+            fi
+          done
+
   ChromiumWebViewCompatTests:
     type: bundle.unit-test
     platform: iOS

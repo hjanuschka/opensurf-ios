@@ -44,6 +44,16 @@ public final class CWKBlinkEngineAdapter: NSObject, CRBlinkEngineAdapter {
             cwkConfig.userContentController.addUserScript(cwkScript)
         }
 
+        if !configuration.extensionDirectories.isEmpty {
+            let extCtrl = CWKWebExtensionController()
+            for dirURL in configuration.extensionDirectories {
+                if let ext = try? CWKWebExtension(resourceBaseURL: dirURL) {
+                    _ = try? extCtrl.loadExtension(ext)
+                }
+            }
+            cwkConfig.webExtensionController = extCtrl
+        }
+
         self.webView = CWKWebView(frame: .zero, configuration: cwkConfig)
         super.init()
 

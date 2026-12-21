@@ -1,5 +1,8 @@
 import SwiftUI
 import UIKit
+#if canImport(ChromiumWebKit)
+import ChromiumWebKit
+#endif
 
 // MARK: - RunUntil CI Design Tokens (static.januschka.com/AGENTS.md & refresh.css)
 private enum RunUntilTheme {
@@ -51,6 +54,16 @@ private struct RunUntilBackdrop: View {
     }
 }
 
+public struct InstalledMV3Extension: Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    public let version: String
+    public let subtitle: String
+    public let directoryURL: URL
+    public let dnrRuleCount: Int
+    public let hasContentScripts: Bool
+}
+
 /// SwiftUI wrapper around `CRWebView` strictly enforcing Apple's 3 Embedded Browser Engine UI rules:
 /// 1. Viewport occupies the majority of the screen
 /// 2. Prominent host-owned URL / domain bar
@@ -65,19 +78,139 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
     @Published public var activeBackend: CREngineBackend
     @Published public var webViewID: UUID = UUID()
     @Published public var lastCookieSyncNotice: String?
+    @Published public var availableExtensions: [InstalledMV3Extension] = []
+    @Published public var enabledExtensionIDs: Set<String> = []
+    @Published public var cdpRemoteDebuggingEnabled: Bool = false
+    @Published public var cdpPort: UInt16 = 0
 
     public private(set) var webView: CRWebView
     private var refreshControl: UIRefreshControl?
 
     public init(backend: CREngineBackend? = nil) {
         let initialBackend = backend ?? (CRBlinkEngineRegistry.isChromiumWebKitAvailable ? .chromiumBlinkBEK : .webkit)
+        let discovered = Self.discoverBundledExtensions()
+        self.availableExtensions = discovered
+        // Enable uBlock Origin Lite by default if bundled, or keep off until toggled via launch flag
+        var initialEnabled: Set<String> = []
+        if ProcessInfo.processInfo.arguments.contains("--enable-all-extensions") {
+            initialEnabled = Set(discovered.map(\.id))
+        } else if let ubol = discovered.first(where: { $0.id == "ubol-mv3" }),
+                  !ProcessInfo.processInfo.arguments.contains("--disable-extensions") {
+            initialEnabled = [ubol.id]
+        }
+        self.enabledExtensionIDs = initialEnabled
+
         let cfg = CRWebViewConfiguration(engineBackend: initialBackend)
         cfg.blockThirdPartyCookiesByDefault = true
+        cfg.extensionDirectories = discovered
+            .filter { initialEnabled.contains($0.id) }
+            .map(\.directoryURL)
         let wv = CRWebView(configuration: cfg)
         self.webView = wv
         self.activeBackend = wv.activeBackend
         self.webView.navigationDelegate = self
         attachRefreshControl(to: wv)
+    }
+
+    private static func discoverBundledExtensions() -> [InstalledMV3Extension] {
+        guard let root = Bundle.main.resourceURL?.appendingPathComponent("MV3Extensions", isDirectory: true),
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return []
+        }
+        var found: [InstalledMV3Extension] = []
+        for url in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let id = url.lastPathComponent
+            #if canImport(ChromiumWebKit)
+            if let ext = try? CWKWebExtension(resourceBaseURL: url) {
+                let dnr = Int(ext.declarativeNetRequestRuleCount)
+                let hasCS = !ext.contentScripts.isEmpty
+                var parts: [String] = ["MV\(Int(ext.manifestVersion))"]
+                if dnr > 0 { parts.append("\(dnr) DNR rules") }
+                if hasCS { parts.append("Isolated JS/CSS") }
+                found.append(InstalledMV3Extension(
+                    id: id,
+                    name: ext.displayName,
+                    version: ext.version,
+                    subtitle: parts.joined(separator: " · "),
+                    directoryURL: url,
+                    dnrRuleCount: dnr,
+                    hasContentScripts: hasCS
+                ))
+                continue
+            }
+            #endif
+            let mfURL = url.appendingPathComponent("manifest.json")
+            if let data = try? Data(contentsOf: mfURL),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let name = (obj["name"] as? String) ?? id
+                let ver = (obj["version"] as? String) ?? "1.0"
+                found.append(InstalledMV3Extension(
+                    id: id,
+                    name: name,
+                    version: ver,
+                    subtitle: "Manifest V3",
+                    directoryURL: url,
+                    dnrRuleCount: 0,
+                    hasContentScripts: false
+                ))
+            }
+        }
+        return found
+    }
+
+    private var activeExtensionDirectories: [URL] {
+        availableExtensions
+            .filter { enabledExtensionIDs.contains($0.id) }
+            .map(\.directoryURL)
+    }
+
+    public func toggleExtension(_ ext: InstalledMV3Extension) {
+        if enabledExtensionIDs.contains(ext.id) {
+            enabledExtensionIDs.remove(ext.id)
+        } else {
+            enabledExtensionIDs.insert(ext.id)
+        }
+        rebuildWebViewKeepingURL()
+    }
+
+    public func toggleCDPRemoteDebugging() {
+        #if canImport(ChromiumWebKit)
+        if CWKRuntime.isRemoteDebuggingEnabled {
+            CWKRuntime.stopRemoteDebugging()
+            cdpRemoteDebuggingEnabled = false
+            cdpPort = 0
+        } else {
+            CWKRuntime.startRemoteDebugging(onPort: 9222)
+            cdpRemoteDebuggingEnabled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.cdpPort = CWKRuntime.remoteDebuggingPort
+            }
+        }
+        #endif
+    }
+
+    private func rebuildWebViewKeepingURL() {
+        let resumeURL = currentURL ?? webView.url
+        webView.navigationDelegate = nil
+        refreshControl?.endRefreshing()
+        let cfg = CRWebViewConfiguration(engineBackend: activeBackend)
+        cfg.blockThirdPartyCookiesByDefault = true
+        cfg.extensionDirectories = activeExtensionDirectories
+        let newWV = CRWebView(configuration: cfg)
+        newWV.navigationDelegate = self
+        attachRefreshControl(to: newWV)
+        self.webView = newWV
+        self.activeBackend = newWV.activeBackend
+        self.canGoBack = false
+        self.canGoForward = false
+        self.webViewID = UUID()
+        if let resumeURL {
+            self.load(resumeURL)
+        }
     }
 
     private func attachRefreshControl(to wv: CRWebView) {
@@ -104,6 +237,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
         refreshControl?.endRefreshing()
         let cfg = CRWebViewConfiguration(engineBackend: backend)
         cfg.blockThirdPartyCookiesByDefault = true
+        cfg.extensionDirectories = activeExtensionDirectories
         let newWV = CRWebView(configuration: cfg)
         newWV.navigationDelegate = self
         attachRefreshControl(to: newWV)
@@ -172,9 +306,11 @@ public struct OpenSurfEmbedRootView: View {
     @StateObject private var controller = EmbeddedBrowserController()
     @State private var urlInput: String = "https://www.januschka.com/ios-samplers/"
     @State private var didApplyLaunchArg: Bool = false
+    @State private var showExtensionsSheet: Bool = false
 
     private let curatedLinks: [(title: String, tag: String, url: String)] = [
         ("WPT Web Platform Samplers", "14/14", "https://www.januschka.com/ios-samplers/"),
+        ("AdBlock Tester (Live MV3 Shield)", "uBOL", "https://adblock-tester.com/"),
         ("Speedometer 3.1 Benchmark", "PERF", "https://browserbench.org/Speedometer3.1/"),
         ("OpenSurf Engine Architecture", "DOCS", "https://www.januschka.com/opensurf-ios/engine.html"),
         ("MDN Web Docs", "REF", "https://developer.mozilla.org/"),
@@ -269,6 +405,35 @@ public struct OpenSurfEmbedRootView: View {
 
                     Spacer()
 
+                    // Toggleable MV3 Extensions & CDP pill button
+                    if !controller.availableExtensions.isEmpty {
+                        Button {
+                            showExtensionsSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "puzzlepiece.extension.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("\(controller.enabledExtensionIDs.count)")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            }
+                            .foregroundStyle(controller.enabledExtensionIDs.isEmpty ? RunUntilTheme.textDim : RunUntilTheme.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(RunUntilTheme.card)
+                            .overlay(
+                                Capsule().stroke(
+                                    controller.enabledExtensionIDs.isEmpty
+                                        ? RunUntilTheme.border
+                                        : RunUntilTheme.green.opacity(0.55),
+                                    lineWidth: 1
+                                )
+                            )
+                            .clipShape(Capsule())
+                        }
+                        .accessibilityIdentifier("extensionsButton")
+                        .accessibilityLabel("MV3 Extensions")
+                    }
+
                     // Custom RunUntil dark/amber engine toggle
                     HStack(spacing: 2) {
                         engineToggleButton(title: "Blink", backend: .chromiumBlinkBEK)
@@ -353,6 +518,11 @@ public struct OpenSurfEmbedRootView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showExtensionsSheet) {
+            extensionsManagerSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .onChange(of: controller.currentURL) { _, newURL in
             if let s = newURL?.absoluteString, !s.isEmpty {
                 urlInput = s
@@ -368,11 +538,129 @@ public struct OpenSurfEmbedRootView: View {
                         urlInput = raw
                         controller.load(u)
                     }
-                } else if arg == "--engine=webkit" {
-                    controller.switchBackend(to: .webkit)
+                    } else if arg == "--engine=webkit" {
+                        controller.switchBackend(to: .webkit)
+                    } else if arg == "--open-extensions-sheet" {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            showExtensionsSheet = true
+                        }
+                    }
                 }
             }
         }
+
+    private var extensionsManagerSheet: some View {
+        ZStack {
+            RunUntilBackdrop()
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("MV3 EXTENSIONS & DEVTOOLS")
+                            .font(.system(.headline, design: .monospaced).weight(.bold))
+                            .foregroundStyle(RunUntilTheme.amber)
+                        Text("Unpacked Manifest V3 extensions running in CWKWebView (Blink 162)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(RunUntilTheme.textDim)
+                    }
+                    Spacer()
+                    Button("Done") { showExtensionsSheet = false }
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundStyle(RunUntilTheme.amber)
+                }
+
+                if controller.activeBackend != .chromiumBlinkBEK {
+                    Text("Switch to Blink to activate MV3 extensions & Chrome DevTools.")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(RunUntilTheme.amber)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RunUntilTheme.amber.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(controller.availableExtensions) { ext in
+                            let isOn = controller.enabledExtensionIDs.contains(ext.id)
+                            HStack(spacing: 12) {
+                                Image(systemName: ext.dnrRuleCount > 100 ? "shield.lefthalf.filled.badge.checkmark" : "puzzlepiece.extension.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(isOn ? RunUntilTheme.green : RunUntilTheme.textDim)
+                                    .frame(width: 28)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(ext.name)
+                                            .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                            .foregroundStyle(RunUntilTheme.textPrimary)
+                                        Text("v\(ext.version)")
+                                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(RunUntilTheme.textDim)
+                                            .lineLimit(1)
+                                    }
+                                    Text(ext.subtitle)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(isOn ? RunUntilTheme.green : RunUntilTheme.textDim)
+                                }
+
+                                Spacer()
+
+                                Toggle("", isOn: Binding(
+                                    get: { controller.enabledExtensionIDs.contains(ext.id) },
+                                    set: { _ in controller.toggleExtension(ext) }
+                                ))
+                                .labelsHidden()
+                                .tint(RunUntilTheme.amber)
+                            }
+                            .padding(12)
+                            .background(RunUntilTheme.card)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(isOn ? RunUntilTheme.green.opacity(0.45) : RunUntilTheme.border, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        // Live Chrome DevTools Protocol (CDP :9222) toggle
+                        HStack(spacing: 12) {
+                            Image(systemName: "ladybug.fill")
+                                .font(.title3)
+                                .foregroundStyle(controller.cdpRemoteDebuggingEnabled ? RunUntilTheme.amber : RunUntilTheme.textDim)
+                                .frame(width: 28)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Chrome DevTools (CDP)")
+                                    .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                    .foregroundStyle(RunUntilTheme.textPrimary)
+                                Text(controller.cdpRemoteDebuggingEnabled
+                                     ? "Listening on 127.0.0.1:\(controller.cdpPort == 0 ? 9222 : controller.cdpPort) (chrome://inspect)"
+                                     : "Remote WebSocket inspector (OFF)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(controller.cdpRemoteDebuggingEnabled ? RunUntilTheme.amber : RunUntilTheme.textDim)
+                            }
+
+                            Spacer()
+
+                            Toggle("", isOn: Binding(
+                                get: { controller.cdpRemoteDebuggingEnabled },
+                                set: { _ in controller.toggleCDPRemoteDebugging() }
+                            ))
+                            .labelsHidden()
+                            .tint(RunUntilTheme.amber)
+                        }
+                        .padding(12)
+                        .background(RunUntilTheme.card)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(controller.cdpRemoteDebuggingEnabled ? RunUntilTheme.amber.opacity(0.45) : RunUntilTheme.border, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .preferredColorScheme(.dark)
     }
 
     private func engineToggleButton(title: String, backend: CREngineBackend) -> some View {

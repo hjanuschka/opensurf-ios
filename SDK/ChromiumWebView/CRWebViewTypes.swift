@@ -120,6 +120,7 @@ public final class CRWebViewConfiguration {
     public var userContentController: CRUserContentController = CRUserContentController()
     public var allowsInlineMediaPlayback: Bool = true
     public var blockThirdPartyCookiesByDefault: Bool = true
+    public var extensionDirectories: [URL] = []
 
     public init(engineBackend: CREngineBackend = .webkit) {
         self.engineBackend = engineBackend
