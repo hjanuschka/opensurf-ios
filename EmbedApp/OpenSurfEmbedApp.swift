@@ -62,6 +62,8 @@ public struct InstalledMV3Extension: Identifiable, Hashable {
     public let directoryURL: URL
     public let dnrRuleCount: Int
     public let hasContentScripts: Bool
+    public let hasPopup: Bool
+    public let isUserInstalled: Bool
 }
 
 /// SwiftUI wrapper around `CRWebView` strictly enforcing Apple's 3 Embedded Browser Engine UI rules:
@@ -82,21 +84,35 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
     @Published public var enabledExtensionIDs: Set<String> = []
     @Published public var cdpRemoteDebuggingEnabled: Bool = false
     @Published public var cdpPort: UInt16 = 0
+    @Published public var extensionInstallStatus: String?
+    @Published public var isInstallingExtension: Bool = false
 
     public private(set) var webView: CRWebView
     private var refreshControl: UIRefreshControl?
 
+    private static var userExtensionsDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("MV3Extensions", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     public init(backend: CREngineBackend? = nil) {
         let initialBackend = backend ?? (CRBlinkEngineRegistry.isChromiumWebKitAvailable ? .chromiumBlinkBEK : .webkit)
-        let discovered = Self.discoverBundledExtensions()
+        let discovered = Self.discoverAllExtensions()
         self.availableExtensions = discovered
-        // Enable uBlock Origin Lite by default if bundled, or keep off until toggled via launch flag
+        // Enable uBlock Origin Lite + Blink HUD if requested via launch flag, or uBOL by default
         var initialEnabled: Set<String> = []
         if ProcessInfo.processInfo.arguments.contains("--enable-all-extensions") {
             initialEnabled = Set(discovered.map(\.id))
         } else if let ubol = discovered.first(where: { $0.id == "ubol-mv3" }),
                   !ProcessInfo.processInfo.arguments.contains("--disable-extensions") {
             initialEnabled = [ubol.id]
+            if let hud = discovered.first(where: { $0.id == "sample_mv3_ext" }),
+               ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--open-popup=") }) {
+                initialEnabled.insert(hud.id)
+            }
         }
         self.enabledExtensionIDs = initialEnabled
 
@@ -112,13 +128,21 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
         attachRefreshControl(to: wv)
     }
 
-    private static func discoverBundledExtensions() -> [InstalledMV3Extension] {
-        guard let root = Bundle.main.resourceURL?.appendingPathComponent("MV3Extensions", isDirectory: true),
-              let items = try? FileManager.default.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-              ) else {
+    private static func discoverAllExtensions() -> [InstalledMV3Extension] {
+        var found: [InstalledMV3Extension] = []
+        if let root = Bundle.main.resourceURL?.appendingPathComponent("MV3Extensions", isDirectory: true) {
+            found.append(contentsOf: discoverExtensions(in: root, userInstalled: false))
+        }
+        found.append(contentsOf: discoverExtensions(in: userExtensionsDirectory, userInstalled: true))
+        return found
+    }
+
+    private static func discoverExtensions(in root: URL, userInstalled: Bool) -> [InstalledMV3Extension] {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
             return []
         }
         var found: [InstalledMV3Extension] = []
@@ -131,6 +155,7 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
                 var parts: [String] = ["MV\(Int(ext.manifestVersion))"]
                 if dnr > 0 { parts.append("\(dnr) DNR rules") }
                 if hasCS { parts.append("Isolated JS/CSS") }
+                if ext.hasPopup { parts.append("Popup UI") }
                 found.append(InstalledMV3Extension(
                     id: id,
                     name: ext.displayName,
@@ -138,7 +163,9 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
                     subtitle: parts.joined(separator: " · "),
                     directoryURL: url,
                     dnrRuleCount: dnr,
-                    hasContentScripts: hasCS
+                    hasContentScripts: hasCS,
+                    hasPopup: ext.hasPopup,
+                    isUserInstalled: userInstalled
                 ))
                 continue
             }
@@ -148,6 +175,8 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 let name = (obj["name"] as? String) ?? id
                 let ver = (obj["version"] as? String) ?? "1.0"
+                let action = obj["action"] as? [String: Any]
+                let hasPopup = (action?["default_popup"] as? String) != nil
                 found.append(InstalledMV3Extension(
                     id: id,
                     name: name,
@@ -155,12 +184,71 @@ public final class EmbeddedBrowserController: ObservableObject, CRNavigationDele
                     subtitle: "Manifest V3",
                     directoryURL: url,
                     dnrRuleCount: 0,
-                    hasContentScripts: false
+                    hasContentScripts: false,
+                    hasPopup: hasPopup,
+                    isUserInstalled: userInstalled
                 ))
             }
         }
         return found
     }
+
+    public func installExtensionArchive(from rawURLString: String) {
+        let trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else {
+            extensionInstallStatus = "Invalid .crx / .zip URL"
+            return
+        }
+        isInstallingExtension = true
+        extensionInstallStatus = "Downloading \(url.lastPathComponent)..."
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isInstallingExtension = false }
+            do {
+                let localArchive: URL
+                if url.isFileURL {
+                    localArchive = url
+                } else {
+                    let (tempFile, _) = try await URLSession.shared.download(from: url)
+                    let dst = FileManager.default.temporaryDirectory
+                        .appendingPathComponent(url.lastPathComponent.isEmpty ? "extension.crx" : url.lastPathComponent)
+                    try? FileManager.default.removeItem(at: dst)
+                    try FileManager.default.moveItem(at: tempFile, to: dst)
+                    localArchive = dst
+                }
+                #if canImport(ChromiumWebKit)
+                let installed = try CWKWebExtension.installExtension(
+                    fromArchiveURL: localArchive,
+                    intoDirectory: Self.userExtensionsDirectory
+                )
+                let newId = installed.resourceBaseURL.lastPathComponent
+                self.availableExtensions = Self.discoverAllExtensions()
+                self.enabledExtensionIDs.insert(newId)
+                self.extensionInstallStatus = "Installed \(installed.displayName) v\(installed.version)!"
+                self.rebuildWebViewKeepingURL()
+                #else
+                self.extensionInstallStatus = "ChromiumWebKit unavailable in this build."
+                #endif
+            } catch {
+                self.extensionInstallStatus = "Install failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    #if canImport(ChromiumWebKit)
+    public func makePopupWebView(for ext: InstalledMV3Extension) -> CWKWebView? {
+        guard let cwk = webView.underlyingEngineView as? CWKWebView,
+              let extCtrl = cwk.configuration.webExtensionController as? CWKWebExtensionController else {
+            return nil
+        }
+        let targetPath = ext.directoryURL.standardizedFileURL.path
+        let match = extCtrl.extensionContexts.first {
+            $0.webExtension.resourceBaseURL.standardizedFileURL.path == targetPath
+        }
+        guard let ctx = match else { return nil }
+        return extCtrl.createPopupWebView(for: ctx, activeTabWebView: cwk, frame: CGRect(x: 0, y: 0, width: 360, height: 520))
+    }
+    #endif
 
     private var activeExtensionDirectories: [URL] {
         availableExtensions
@@ -302,11 +390,22 @@ public struct CRWebViewRepresentable: UIViewRepresentable {
     public func updateUIView(_ uiView: CRWebView, context: Context) {}
 }
 
+#if canImport(ChromiumWebKit)
+private struct CWKPopupWebViewRepresentable: UIViewRepresentable {
+    let popupWebView: CWKWebView
+    func makeUIView(context: Context) -> CWKWebView { popupWebView }
+    func updateUIView(_ uiView: CWKWebView, context: Context) {}
+}
+#endif
+
 public struct OpenSurfEmbedRootView: View {
     @StateObject private var controller = EmbeddedBrowserController()
     @State private var urlInput: String = "https://www.januschka.com/ios-samplers/"
     @State private var didApplyLaunchArg: Bool = false
     @State private var showExtensionsSheet: Bool = false
+    @State private var showDevToolsSheet: Bool = false
+    @State private var activePopupExtension: InstalledMV3Extension? = nil
+    @State private var archiveInstallURL: String = ""
 
     private let curatedLinks: [(title: String, tag: String, url: String)] = [
         ("WPT Web Platform Samplers", "14/14", "https://www.januschka.com/ios-samplers/"),
@@ -434,6 +533,26 @@ public struct OpenSurfEmbedRootView: View {
                         .accessibilityLabel("MV3 Extensions")
                     }
 
+                    // On-Device Chrome DevTools (CDP :9222) pill button
+                    if controller.activeBackend == .chromiumBlinkBEK {
+                        Button {
+                            showDevToolsSheet = true
+                        } label: {
+                            Image(systemName: "terminal.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(RunUntilTheme.amber)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(RunUntilTheme.card)
+                                .overlay(
+                                    Capsule().stroke(RunUntilTheme.amber.opacity(0.45), lineWidth: 1)
+                                )
+                                .clipShape(Capsule())
+                        }
+                        .accessibilityIdentifier("devToolsButton")
+                        .accessibilityLabel("On-Device DevTools")
+                    }
+
                     // Custom RunUntil dark/amber engine toggle
                     HStack(spacing: 2) {
                         engineToggleButton(title: "Blink", backend: .chromiumBlinkBEK)
@@ -523,6 +642,18 @@ public struct OpenSurfEmbedRootView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $showDevToolsSheet) {
+            OnDeviceDevToolsSheet {
+                showDevToolsSheet = false
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $activePopupExtension) { ext in
+            extensionPopupSheet(for: ext)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .onChange(of: controller.currentURL) { _, newURL in
             if let s = newURL?.absoluteString, !s.isEmpty {
                 urlInput = s
@@ -538,16 +669,27 @@ public struct OpenSurfEmbedRootView: View {
                         urlInput = raw
                         controller.load(u)
                     }
-                    } else if arg == "--engine=webkit" {
-                        controller.switchBackend(to: .webkit)
-                    } else if arg == "--open-extensions-sheet" {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                            showExtensionsSheet = true
+                } else if arg == "--engine=webkit" {
+                    controller.switchBackend(to: .webkit)
+                } else if arg == "--open-extensions-sheet" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        showExtensionsSheet = true
+                    }
+                } else if arg == "--open-devtools" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                        showDevToolsSheet = true
+                    }
+                } else if arg.hasPrefix("--open-popup=") {
+                    let targetId = String(arg.dropFirst("--open-popup=".count))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                        if let match = controller.availableExtensions.first(where: { $0.id == targetId }) {
+                            activePopupExtension = match
                         }
                     }
                 }
             }
         }
+    }
 
     private var extensionsManagerSheet: some View {
         ZStack {
@@ -605,6 +747,23 @@ public struct OpenSurfEmbedRootView: View {
 
                                 Spacer()
 
+                                if ext.hasPopup && isOn && controller.activeBackend == .chromiumBlinkBEK {
+                                    Button {
+                                        showExtensionsSheet = false
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                            activePopupExtension = ext
+                                        }
+                                    } label: {
+                                        Text("Popup")
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(RunUntilTheme.bg)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .background(RunUntilTheme.amber)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    }
+                                }
+
                                 Toggle("", isOn: Binding(
                                     get: { controller.enabledExtensionIDs.contains(ext.id) },
                                     set: { _ in controller.toggleExtension(ext) }
@@ -621,7 +780,53 @@ public struct OpenSurfEmbedRootView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
 
-                        // Live Chrome DevTools Protocol (CDP :9222) toggle
+                        // Install CRX3 / ZIP MV3 extension directly from URL (CP51)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.doc.fill")
+                                    .foregroundStyle(RunUntilTheme.amber)
+                                Text("INSTALL .CRX / .ZIP MV3 EXTENSION")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(RunUntilTheme.amber)
+                            }
+                            HStack(spacing: 8) {
+                                TextField("https://.../extension.crx or .zip", text: $archiveInstallURL)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(RunUntilTheme.textPrimary)
+                                    .tint(RunUntilTheme.amber)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled(true)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 7)
+                                    .background(RunUntilTheme.bg)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(RunUntilTheme.border, lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                                Button {
+                                    controller.installExtensionArchive(from: archiveInstallURL)
+                                } label: {
+                                    Text(controller.isInstallingExtension ? "..." : "Install")
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(RunUntilTheme.bg)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(RunUntilTheme.amber)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .disabled(archiveInstallURL.trimmingCharacters(in: .whitespaces).isEmpty || controller.isInstallingExtension)
+                            }
+                            if let st = controller.extensionInstallStatus {
+                                Text(st)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(RunUntilTheme.green)
+                            }
+                        }
+                        .padding(12)
+                        .background(RunUntilTheme.card)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(RunUntilTheme.border, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                        // Live Chrome DevTools Protocol (CDP :9222) toggle + On-Device Inspector launcher
                         HStack(spacing: 12) {
                             Image(systemName: "ladybug.fill")
                                 .font(.title3)
@@ -641,6 +846,23 @@ public struct OpenSurfEmbedRootView: View {
 
                             Spacer()
 
+                            if controller.activeBackend == .chromiumBlinkBEK {
+                                Button {
+                                    showExtensionsSheet = false
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                        showDevToolsSheet = true
+                                    }
+                                } label: {
+                                    Text("Inspect")
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(RunUntilTheme.amber)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(RunUntilTheme.amber.opacity(0.16))
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                            }
+
                             Toggle("", isOn: Binding(
                                 get: { controller.cdpRemoteDebuggingEnabled },
                                 set: { _ in controller.toggleCDPRemoteDebugging() }
@@ -659,6 +881,51 @@ public struct OpenSurfEmbedRootView: View {
                 }
             }
             .padding(16)
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func extensionPopupSheet(for ext: InstalledMV3Extension) -> some View {
+        ZStack {
+            RunUntilTheme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(ext.name.uppercased()) // POPUP")
+                            .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                            .foregroundStyle(RunUntilTheme.amber)
+                            .lineLimit(1)
+                        Text("cwk-extension:// isolated MV3 action.default_popup")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(RunUntilTheme.green)
+                    }
+                    Spacer()
+                    Button("Done") { activePopupExtension = nil }
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundStyle(RunUntilTheme.amber)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(RunUntilTheme.surface)
+
+                Rectangle().fill(RunUntilTheme.border).frame(height: 1)
+
+                #if canImport(ChromiumWebKit)
+                if let popupWV = controller.makePopupWebView(for: ext) {
+                    CWKPopupWebViewRepresentable(popupWebView: popupWV)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Text("Enable \(ext.name) under Blink to open its MV3 popup.")
+                        .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(RunUntilTheme.textDim)
+                        .padding(24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                #else
+                Text("ChromiumWebKit required for MV3 popups.")
+                    .foregroundStyle(RunUntilTheme.textDim)
+                #endif
+            }
         }
         .preferredColorScheme(.dark)
     }

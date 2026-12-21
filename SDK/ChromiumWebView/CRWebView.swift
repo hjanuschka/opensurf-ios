@@ -22,6 +22,10 @@ public final class CRWebView: UIView {
         blinkAdapter?.findInteraction ?? wkWebView?.findInteraction
     }
 
+    public var underlyingEngineView: UIView? {
+        blinkAdapter?.rootView ?? wkWebView
+    }
+
     public var url: URL? {
         blinkAdapter?.url ?? wkWebView?.url
     }
