@@ -148,6 +148,7 @@ public struct BrowserSettings: Codable, Equatable {
     public var developerToolsOptIn: Bool = false
     public var extensionsOptIn: Bool = false
     public var engineCompareSplitMode: Bool = false
+    public var iCloudSyncEnabled: Bool = false
 
     public init(
         engine: BrowserEngineChoice = .blink,
@@ -156,7 +157,8 @@ public struct BrowserSettings: Codable, Equatable {
         httpsFirst: Bool = true,
         developerToolsOptIn: Bool = false,
         extensionsOptIn: Bool = false,
-        engineCompareSplitMode: Bool = false
+        engineCompareSplitMode: Bool = false,
+        iCloudSyncEnabled: Bool = false
     ) {
         self.engine = engine
         self.searchEngine = searchEngine
@@ -165,11 +167,12 @@ public struct BrowserSettings: Codable, Equatable {
         self.developerToolsOptIn = developerToolsOptIn
         self.extensionsOptIn = extensionsOptIn
         self.engineCompareSplitMode = engineCompareSplitMode
+        self.iCloudSyncEnabled = iCloudSyncEnabled
     }
 
     private enum CodingKeys: String, CodingKey {
         case engine, searchEngine, blockThirdPartyCookies, httpsFirst
-        case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode
+        case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode, iCloudSyncEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -181,6 +184,7 @@ public struct BrowserSettings: Codable, Equatable {
         developerToolsOptIn = try c.decodeIfPresent(Bool.self, forKey: .developerToolsOptIn) ?? false
         extensionsOptIn = try c.decodeIfPresent(Bool.self, forKey: .extensionsOptIn) ?? false
         engineCompareSplitMode = try c.decodeIfPresent(Bool.self, forKey: .engineCompareSplitMode) ?? false
+        iCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .iCloudSyncEnabled) ?? false
     }
 }
 
@@ -664,6 +668,8 @@ public final class BrowserManager: ObservableObject {
     @Published public var enabledExtensionIDs: Set<String> = []
     @Published public var statusToast: String?
     @Published public var isInstallingExtension: Bool = false
+    public let cloudSync = CloudKitSyncEngine()
+    private var deletedBookmarkIDs: Set<UUID> = []
 
     public var activeTab: BrowserTab {
         tabs.first(where: { $0.id == activeTabID }) ?? tabs[0]
@@ -975,7 +981,85 @@ public final class BrowserManager: ObservableObject {
 
     public func removeBookmark(_ bm: BrowserBookmark) {
         bookmarks.removeAll { $0.id == bm.id }
+        deletedBookmarkIDs.insert(bm.id)
         persistBookmarks()
+        if settings.iCloudSyncEnabled {
+            Task { await syncWithICloudNow() }
+        }
+    }
+
+    public func makeCloudSyncPayload() -> CloudKitSyncPayload {
+        // Private tabs are NEVER synced to iCloud.
+        let publicTabs: [SyncedTabSnapshot] = tabs.compactMap { t in
+            guard !t.isPrivate, let u = t.url else { return nil }
+            return SyncedTabSnapshot(
+                id: t.id.uuidString,
+                title: t.title.isEmpty ? (u.host ?? u.absoluteString) : t.title,
+                urlString: u.absoluteString,
+                deviceName: cloudSync.currentDeviceName
+            )
+        }
+        return CloudKitSyncPayload(
+            bookmarks: bookmarks,
+            deletedBookmarkIDs: deletedBookmarkIDs,
+            history: history,
+            openTabs: publicTabs,
+            searchEngine: settings.searchEngine,
+            blockThirdPartyCookies: settings.blockThirdPartyCookies,
+            httpsFirst: settings.httpsFirst
+        )
+    }
+
+    public func setICloudSyncEnabled(_ enabled: Bool) {
+        settings.iCloudSyncEnabled = enabled
+        Task {
+            await syncWithICloudNow()
+            if enabled {
+                showToast("iCloud Sync: \(cloudSync.state.label)")
+            } else {
+                showToast("iCloud Sync disabled (Local Only)")
+            }
+        }
+    }
+
+    public func syncWithICloudNow() async {
+        let payload = makeCloudSyncPayload()
+        await cloudSync.syncNow(enabled: settings.iCloudSyncEnabled, localPayload: payload) { [weak self] mergedBM, mergedHist, _, remoteSearch, remoteBlock3P, remoteHTTPS in
+            guard let self else { return }
+            self.bookmarks = mergedBM
+            self.history = mergedHist
+            self.deletedBookmarkIDs.removeAll()
+            if let remoteSearch { self.settings.searchEngine = remoteSearch }
+            if let remoteBlock3P { self.settings.blockThirdPartyCookies = remoteBlock3P }
+            if let remoteHTTPS { self.settings.httpsFirst = remoteHTTPS }
+            self.persistBookmarks()
+            self.persistHistory()
+        }
+    }
+
+    @discardableResult
+    public func importChromeBookmarksHTML(_ html: String) -> Int {
+        let parsed = ChromeBookmarkHTMLCodec.parse(html)
+        let before = bookmarks.count
+        bookmarks = CloudKitMergeEngine.mergeBookmarks(local: bookmarks, remote: parsed, deletedIDs: [])
+        let added = max(0, bookmarks.count - before)
+        persistBookmarks()
+        showToast(added > 0 ? "Imported \(added) bookmarks" : "No new bookmarks found")
+        if added > 0 && settings.iCloudSyncEnabled {
+            Task { await syncWithICloudNow() }
+        }
+        return added
+    }
+
+    public func exportBookmarksHTMLURL() -> URL? {
+        let html = ChromeBookmarkHTMLCodec.export(bookmarks)
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent("RunUntilBrowser-Bookmarks.html")
+        do {
+            try html.write(to: dst, atomically: true, encoding: .utf8)
+            return dst
+        } catch {
+            return nil
+        }
     }
 
     private func recordHistory(url: URL, title: String) {

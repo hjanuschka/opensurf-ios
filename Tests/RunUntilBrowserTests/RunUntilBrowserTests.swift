@@ -155,4 +155,52 @@ final class RunUntilBrowserTests: XCTestCase {
         }
         XCTAssertEqual(codecCheck as? String, "probably|probably|probably|probably|probably|true")
     }
+
+    func testCloudKitSyncSchemaMergeAndBookmarkHTMLImportExport() async {
+        let manager = BrowserManager()
+        XCTAssertFalse(manager.settings.iCloudSyncEnabled, "iCloud Sync must default OFF until user opts in")
+
+        // 1. Private tabs must NEVER enter the CloudKit sync payload
+        let pub = manager.activeTab
+        pub.url = URL(string: "https://developer.mozilla.org/")
+        let priv = manager.newTab(isPrivate: true)
+        priv.url = URL(string: "https://secret.example.com/")
+        let payload = manager.makeCloudSyncPayload()
+        XCTAssertEqual(payload.openTabs.count, 1)
+        XCTAssertEqual(payload.openTabs.first?.urlString, "https://developer.mozilla.org/")
+
+        // 2. CKRecord serialization round-trip (Bookmark, History, OpenTab)
+        let bm = BrowserBookmark(title: "Chromium", urlString: "https://www.chromium.org/", tag: "DEV")
+        let bmRec = CloudKitRecordSchema.record(from: bm)
+        let bmOut = CloudKitRecordSchema.bookmark(from: bmRec)
+        XCTAssertEqual(bmOut?.urlString, bm.urlString)
+        XCTAssertEqual(bmOut?.title, bm.title)
+
+        let h = HistoryEntry(title: "WPT", urlString: "https://wpt.fyi/", visitedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let hRec = CloudKitRecordSchema.record(from: h)
+        let hOut = CloudKitRecordSchema.historyEntry(from: hRec)
+        XCTAssertEqual(hOut?.urlString, h.urlString)
+
+        let tabSnap = SyncedTabSnapshot(id: "t1", title: "MDN", urlString: "https://developer.mozilla.org/", deviceName: "iPad Pro")
+        let tabOut = CloudKitRecordSchema.openTab(from: CloudKitRecordSchema.record(from: tabSnap))
+        XCTAssertEqual(tabOut?.deviceName, "iPad Pro")
+
+        // 3. Deterministic merge + tombstone deletion
+        let deleted = BrowserBookmark(title: "Old", urlString: "https://old.example/", tag: "OLD")
+        let merged = CloudKitMergeEngine.mergeBookmarks(
+            local: [deleted, bm],
+            remote: [BrowserBookmark(title: "Remote", urlString: "https://remote.example/", tag: "ICLOUD")],
+            deletedIDs: [deleted.id]
+        )
+        XCTAssertEqual(merged.map(\.urlString), ["https://www.chromium.org/", "https://remote.example/"])
+
+        // 4. Chrome/Safari Netscape Bookmarks.html round-trip
+        let html = ChromeBookmarkHTMLCodec.export(merged)
+        let reimported = ChromeBookmarkHTMLCodec.parse(html)
+        XCTAssertEqual(reimported.map(\.urlString), ["https://www.chromium.org/", "https://remote.example/"])
+
+        // 5. Unentitled simulator build never crashes CKContainer — reports awaitingEntitlement cleanly
+        await manager.cloudSync.syncNow(enabled: true, localPayload: payload) { _, _, _, _, _, _ in }
+        XCTAssertEqual(manager.cloudSync.state, .awaitingEntitlement)
+    }
 }

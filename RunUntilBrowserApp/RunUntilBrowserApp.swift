@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import ChromiumWebKit
 
 // MARK: - RunUntil Browser Theme Tokens
@@ -1052,9 +1053,19 @@ private struct LibrarySheet: View {
 // MARK: - Settings, Privacy & Opt-In Developer Tools Sheet
 private struct BrowserSettingsSheet: View {
     @ObservedObject var manager: BrowserManager
+    @ObservedObject var cloudSync: CloudKitSyncEngine
     let onOpenDevTools: () -> Void
     let onClose: () -> Void
     @State private var crxURLText = ""
+    @State private var showBookmarkImporter = false
+    @State private var exportBookmarksURL: URL? = nil
+
+    init(manager: BrowserManager, onOpenDevTools: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.manager = manager
+        self.cloudSync = manager.cloudSync
+        self.onOpenDevTools = onOpenDevTools
+        self.onClose = onClose
+    }
 
     var body: some View {
         NavigationStack {
@@ -1091,6 +1102,42 @@ private struct BrowserSettingsSheet: View {
                         }
                     }
                     .tint(BrowserTheme.amber)
+                }
+
+                Section("iCloud Sync (CloudKit · App Layer)") {
+                    Toggle("Sync Bookmarks, Tabs & History via iCloud", isOn: Binding(
+                        get: { manager.settings.iCloudSyncEnabled },
+                        set: { manager.setICloudSyncEnabled($0) }
+                    ))
+                    .tint(BrowserTheme.amber)
+
+                    LabeledContent("Status", value: cloudSync.state.label)
+                    LabeledContent("Container", value: cloudSync.containerIdentifier)
+
+                    if manager.settings.iCloudSyncEnabled {
+                        Button {
+                            Task { await manager.syncWithICloudNow() }
+                        } label: {
+                            Label("Sync Now", systemImage: "icloud.and.arrow.up")
+                                .foregroundStyle(BrowserTheme.amber)
+                        }
+                    }
+
+                    Button {
+                        showBookmarkImporter = true
+                    } label: {
+                        Label("Import Chrome / Safari Bookmarks.html", systemImage: "square.and.arrow.down")
+                    }
+
+                    Button {
+                        exportBookmarksURL = manager.exportBookmarksHTMLURL()
+                    } label: {
+                        Label("Export Bookmarks.html", systemImage: "square.and.arrow.up")
+                    }
+
+                    Text("Uses Apple's Private CloudKit database directly from RunUntil Browser — zero RunUntil sync servers, Private Tabs are never synced, and ChromiumWebKit.xcframework stays 100% CloudKit-free.")
+                        .font(.caption2)
+                        .foregroundStyle(BrowserTheme.dim)
                 }
 
                 Section("Privacy & Security") {
@@ -1161,6 +1208,24 @@ private struct BrowserSettingsSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .fileImporter(isPresented: $showBookmarkImporter, allowedContentTypes: [.html]) { result in
+            if case .success(let url) = result {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                if let html = try? String(contentsOf: url, encoding: .utf8) {
+                    manager.importChromeBookmarksHTML(html)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { exportBookmarksURL != nil },
+            set: { if !$0 { exportBookmarksURL = nil } }
+        )) {
+            if let exportBookmarksURL {
+                ShareSheetView(items: [exportBookmarksURL])
+                    .presentationDetents([.medium, .large])
+            }
+        }
     }
 }
 
