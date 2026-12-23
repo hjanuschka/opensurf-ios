@@ -111,4 +111,48 @@ final class RunUntilBrowserTests: XCTestCase {
         XCTAssertFalse(manager.settings.engineCompareSplitMode)
         XCTAssertNil(manager.compareCompanionTab)
     }
+
+    func testThirdPartyImagesWithBlockCookiesAndProprietaryCodecs() async throws {
+        let manager = BrowserManager()
+        XCTAssertTrue(manager.settings.blockThirdPartyCookies)
+        let wv = try XCTUnwrap(manager.activeTab.blinkWebView)
+
+        // 1. Verify third-party subresources (e.g. thumb.wikimedia.org) load cleanly when block-cookies is active
+        manager.activeTab.load(URL(string: "https://en.wikipedia.org/wiki/Web_browser")!)
+        try await Task.sleep(nanoseconds: 4_500_000_000)
+
+        let imgCheck: Any? = try await withCheckedThrowingContinuation { cont in
+            wv.evaluateJavaScript("""
+            (() => {
+              const t = [...document.querySelectorAll('img')].find(i => (i.currentSrc || i.src).includes('Safari_15'));
+              return t ? t.naturalWidth : -1;
+            })()
+            """) { val, err in
+                if let err { cont.resume(throwing: err) } else { cont.resume(returning: val) }
+            }
+        }
+        let nw = (imgCheck as? NSNumber)?.intValue ?? 0
+        XCTAssertGreaterThan(nw, 0, "Third-party Wikipedia image must load cleanly when 3P block-cookies is enabled")
+
+        // 2. Verify Chrome-branded codecs (H.264, AAC, HEVC, VP9, AV1) + MSE
+        let codecCheck: Any? = try await withCheckedThrowingContinuation { cont in
+            wv.evaluateJavaScript("""
+            (() => {
+              const v = document.createElement('video');
+              const a = document.createElement('audio');
+              return [
+                v.canPlayType('video/mp4; codecs="avc1.640028, mp4a.40.2"'),
+                v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'),
+                v.canPlayType('video/webm; codecs="vp09.00.10.08"'),
+                v.canPlayType('video/mp4; codecs="av01.0.04M.08"'),
+                a.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
+                MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028, mp4a.40.2"')
+              ].join('|');
+            })()
+            """) { val, err in
+                if let err { cont.resume(throwing: err) } else { cont.resume(returning: val) }
+            }
+        }
+        XCTAssertEqual(codecCheck as? String, "probably|probably|probably|probably|probably|true")
+    }
 }
