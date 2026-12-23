@@ -1,7 +1,30 @@
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 import ChromiumWebKit
+
+// MARK: - Selectable Browser Engine (Settings Picker)
+public enum BrowserEngineChoice: String, CaseIterable, Identifiable, Codable {
+    case blink
+    case webkit
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .blink: return "Chromium / Blink 162 (BEK)"
+        case .webkit: return "Apple WebKit (WKWebView)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .blink: return "BLINK \(CWKRuntime.chromiumVersion.prefix(3))"
+        case .webkit: return "WEBKIT"
+        }
+    }
+}
 
 // MARK: - Search Engines (EU & Privacy-First Choices)
 public enum EUSearchEngine: String, CaseIterable, Identifiable, Codable {
@@ -106,6 +129,7 @@ public struct HistoryEntry: Identifiable, Codable, Hashable {
 }
 
 public struct BrowserSettings: Codable, Equatable {
+    public var engine: BrowserEngineChoice = .blink
     public var searchEngine: EUSearchEngine = .duckduckgo
     public var blockThirdPartyCookies: Bool = true
     public var httpsFirst: Bool = true
@@ -177,11 +201,47 @@ private final class TabNavDelegateProxy: NSObject, CWKNavigationDelegate, CWKUID
     }
 }
 
-// MARK: - Individual Browser Tab (Normal or Isolated Private CWKWebView)
+// MARK: - Per-Tab WebKit WKWebView Delegate Proxy
+private final class WKTabNavDelegateProxy: NSObject, WKNavigationDelegate, WKUIDelegate {
+    weak var tab: BrowserTab?
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in self?.tab?.handleStart(url: webView.url) }
+    }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in self?.tab?.handleCommit(url: webView.url) }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor [weak self] in self?.tab?.handleFinish(url: webView.url, title: webView.title) }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in self?.tab?.handleFail(error: error) }
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in self?.tab?.handleFail(error: error) }
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor [weak self] in self?.tab?.handleProcessTerminated() }
+    }
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            Task { @MainActor [weak self] in self?.tab?.onOpenInNewTab?(url) }
+        }
+        return nil
+    }
+}
+
+// MARK: - Individual Browser Tab (Normal or Isolated Private — Blink CWKWebView or Apple WKWebView)
 @MainActor
 public final class BrowserTab: ObservableObject, Identifiable {
     public let id: UUID
     public let isPrivate: Bool
+    public let engine: BrowserEngineChoice
 
     @Published public var url: URL?
     @Published public var title: String = "Start Page"
@@ -193,8 +253,19 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var lastError: String?
     @Published public var crashNotice: String?
 
-    public let webView: CWKWebView
-    private let delegateProxy = TabNavDelegateProxy()
+    public let blinkWebView: CWKWebView?
+    public let wkWebView: WKWebView?
+    public var containerView: UIView {
+        if let b = blinkWebView { return b }
+        return wkWebView!
+    }
+    public var isPersistentStore: Bool {
+        if let b = blinkWebView { return b.configuration.websiteDataStore.isPersistent }
+        return wkWebView?.configuration.websiteDataStore.isPersistent ?? !isPrivate
+    }
+
+    private let cwkProxy = TabNavDelegateProxy()
+    private let wkProxy = WKTabNavDelegateProxy()
     private var refreshControl: UIRefreshControl?
     private var progressObs: NSKeyValueObservation?
     public var onVisited: ((URL, String) -> Void)?
@@ -208,68 +279,109 @@ public final class BrowserTab: ObservableObject, Identifiable {
     ) {
         self.id = id
         self.isPrivate = isPrivate
+        self.engine = settings.engine
 
-        let cfg = CWKWebViewConfiguration()
-        cfg.websiteDataStore = isPrivate ? CWKWebsiteDataStore.nonPersistent() : CWKWebsiteDataStore.default()
-        cfg.allowsInlineMediaPlayback = true
-        cfg.upgradeKnownHostsToHTTPS = settings.httpsFirst
-        cfg.defaultWebpagePreferences.preferredContentMode = .recommended
-        cfg.defaultWebpagePreferences.globalPrivacyControlEnabled = true
-
-        if settings.extensionsOptIn && !extensionDirectories.isEmpty {
-            let extCtrl = CWKWebExtensionController()
-            for dir in extensionDirectories {
-                if let ext = try? CWKWebExtension(resourceBaseURL: dir) {
-                    _ = try? extCtrl.loadExtension(ext)
-                }
-            }
-            cfg.webExtensionController = extCtrl
-        }
-
-        let wv = CWKWebView(frame: .zero, configuration: cfg)
-        wv.allowsBackForwardNavigationGestures = true
-        wv.isFindInteractionEnabled = true
         let darkBg = UIColor(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1.0)
-        wv.backgroundColor = darkBg
-        wv.scrollView?.backgroundColor = darkBg
-        wv.scrollView?.bounces = true
-        wv.scrollView?.alwaysBounceVertical = true
-        self.webView = wv
-
-        delegateProxy.tab = self
-        wv.navigationDelegate = delegateProxy
-        wv.uiDelegate = delegateProxy
-
-        // Attach native RunUntil amber UIRefreshControl
         let rc = UIRefreshControl()
         rc.tintColor = isPrivate
             ? UIColor(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
             : UIColor(red: 1.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0, alpha: 1.0)
-        rc.addAction(UIAction { [weak self] _ in
-            self?.reload()
-        }, for: .valueChanged)
-        wv.scrollView?.refreshControl = rc
-        self.refreshControl = rc
 
-        // Observe estimatedProgress via KVO
-        self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
-            Task { @MainActor [weak self] in
-                self?.estimatedProgress = wv.estimatedProgress
+        if settings.engine == .blink {
+            let cfg = CWKWebViewConfiguration()
+            cfg.websiteDataStore = isPrivate ? CWKWebsiteDataStore.nonPersistent() : CWKWebsiteDataStore.default()
+            cfg.allowsInlineMediaPlayback = true
+            cfg.upgradeKnownHostsToHTTPS = settings.httpsFirst
+            cfg.defaultWebpagePreferences.preferredContentMode = .recommended
+            cfg.defaultWebpagePreferences.globalPrivacyControlEnabled = true
+
+            if settings.extensionsOptIn && !extensionDirectories.isEmpty {
+                let extCtrl = CWKWebExtensionController()
+                for dir in extensionDirectories {
+                    if let ext = try? CWKWebExtension(resourceBaseURL: dir) {
+                        _ = try? extCtrl.loadExtension(ext)
+                    }
+                }
+                cfg.webExtensionController = extCtrl
             }
-        }
 
-        // Apply privacy ContentRuleList (3P cookie blocking by default + HTTPS-First)
-        if settings.blockThirdPartyCookies {
-            let ucc = cfg.userContentController
-            Task { @MainActor in
-                let rulesJSON = """
-                [{"trigger":{"url-filter":".*","load-type":["third-party"]},"action":{"type":"block-cookies"}}]
-                """
-                CWKContentRuleListStore.default().compileContentRuleList(
-                    forIdentifier: "com.rununtil.browser.privacy.3pcookies.v1",
-                    encodedContentRuleList: rulesJSON
-                ) { list, _ in
-                    if let list { ucc.add(list) }
+            let wv = CWKWebView(frame: .zero, configuration: cfg)
+            wv.allowsBackForwardNavigationGestures = true
+            wv.isFindInteractionEnabled = true
+            wv.backgroundColor = darkBg
+            wv.scrollView?.backgroundColor = darkBg
+            wv.scrollView?.bounces = true
+            wv.scrollView?.alwaysBounceVertical = true
+            self.blinkWebView = wv
+            self.wkWebView = nil
+
+            cwkProxy.tab = self
+            wv.navigationDelegate = cwkProxy
+            wv.uiDelegate = cwkProxy
+
+            rc.addAction(UIAction { [weak self] _ in self?.reload() }, for: .valueChanged)
+            wv.scrollView?.refreshControl = rc
+            self.refreshControl = rc
+
+            self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor [weak self] in self?.estimatedProgress = wv.estimatedProgress }
+            }
+
+            if settings.blockThirdPartyCookies {
+                let ucc = cfg.userContentController
+                Task { @MainActor in
+                    let rulesJSON = """
+                    [{"trigger":{"url-filter":".*","load-type":["third-party"]},"action":{"type":"block-cookies"}}]
+                    """
+                    CWKContentRuleListStore.default().compileContentRuleList(
+                        forIdentifier: "com.rununtil.browser.privacy.3pcookies.v1",
+                        encodedContentRuleList: rulesJSON
+                    ) { list, _ in
+                        if let list { ucc.add(list) }
+                    }
+                }
+            }
+        } else {
+            let cfg = WKWebViewConfiguration()
+            cfg.websiteDataStore = isPrivate ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
+            cfg.allowsInlineMediaPlayback = true
+            cfg.upgradeKnownHostsToHTTPS = settings.httpsFirst
+            cfg.defaultWebpagePreferences.preferredContentMode = .recommended
+
+            let wv = WKWebView(frame: .zero, configuration: cfg)
+            wv.allowsBackForwardNavigationGestures = true
+            wv.isFindInteractionEnabled = true
+            wv.backgroundColor = darkBg
+            wv.scrollView.backgroundColor = darkBg
+            wv.scrollView.bounces = true
+            wv.scrollView.alwaysBounceVertical = true
+            self.blinkWebView = nil
+            self.wkWebView = wv
+
+            wkProxy.tab = self
+            wv.navigationDelegate = wkProxy
+            wv.uiDelegate = wkProxy
+
+            rc.addAction(UIAction { [weak self] _ in self?.reload() }, for: .valueChanged)
+            wv.scrollView.refreshControl = rc
+            self.refreshControl = rc
+
+            self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor [weak self] in self?.estimatedProgress = wv.estimatedProgress }
+            }
+
+            if settings.blockThirdPartyCookies {
+                let ucc = cfg.userContentController
+                Task { @MainActor in
+                    let rulesJSON = """
+                    [{"trigger":{"url-filter":".*","load-type":["third-party"]},"action":{"type":"block-cookies"}}]
+                    """
+                    if let list = try? await WKContentRuleListStore.default().compileContentRuleList(
+                        forIdentifier: "com.rununtil.browser.privacy.3pcookies.wk.v1",
+                        encodedContentRuleList: rulesJSON
+                    ) {
+                        ucc.add(list)
+                    }
                 }
             }
         }
@@ -279,36 +391,49 @@ public final class BrowserTab: ObservableObject, Identifiable {
         lastError = nil
         crashNotice = nil
         url = targetURL
-        _ = webView.load(URLRequest(url: targetURL))
+        if let b = blinkWebView { _ = b.load(URLRequest(url: targetURL)) }
+        else { _ = wkWebView?.load(URLRequest(url: targetURL)) }
     }
 
     public func reload() {
         lastError = nil
-        _ = webView.reload()
+        if let b = blinkWebView { _ = b.reload() }
+        else { _ = wkWebView?.reload() }
     }
 
     public func stopLoading() {
-        webView.stopLoading()
+        blinkWebView?.stopLoading()
+        wkWebView?.stopLoading()
         isLoading = false
         refreshControl?.endRefreshing()
     }
 
-    public func goBack() { _ = webView.goBack() }
-    public func goForward() { _ = webView.goForward() }
+    public func goBack() {
+        if let b = blinkWebView { _ = b.goBack() }
+        else { _ = wkWebView?.goBack() }
+    }
+
+    public func goForward() {
+        if let b = blinkWebView { _ = b.goForward() }
+        else { _ = wkWebView?.goForward() }
+    }
 
     public func toggleDesktopMode() {
         isDesktopMode.toggle()
-        webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
-        if isDesktopMode {
-            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/162.0.0.0 Safari/537.36"
-        } else {
-            webView.customUserAgent = nil
+        if let b = blinkWebView {
+            b.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
+            b.customUserAgent = isDesktopMode
+                ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/162.0.0.0 Safari/537.36"
+                : nil
+        } else if let w = wkWebView {
+            w.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
         }
         if url != nil { reload() }
     }
 
     public func presentFindInPage() {
-        webView.findInteraction?.presentFindNavigator(showingReplace: false)
+        blinkWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
+        wkWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
     }
 
     fileprivate func handleStart(url newURL: URL?) {
@@ -319,20 +444,20 @@ public final class BrowserTab: ObservableObject, Identifiable {
 
     fileprivate func handleCommit(url newURL: URL?) {
         if let newURL { self.url = newURL }
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
+        canGoBack = blinkWebView?.canGoBack ?? wkWebView?.canGoBack ?? false
+        canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
     }
 
     fileprivate func handleFinish(url newURL: URL?, title newTitle: String?) {
         isLoading = false
         estimatedProgress = 1.0
         refreshControl?.endRefreshing()
-        let resolvedURL = newURL ?? webView.url
+        let resolvedURL = newURL ?? blinkWebView?.url ?? wkWebView?.url
         self.url = resolvedURL
         let resolvedTitle = (newTitle?.isEmpty == false) ? newTitle! : (resolvedURL?.host ?? "Start Page")
         self.title = resolvedTitle
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
+        canGoBack = blinkWebView?.canGoBack ?? wkWebView?.canGoBack ?? false
+        canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
         if !isPrivate, let resolvedURL {
             onVisited?(resolvedURL, resolvedTitle)
         }
@@ -518,11 +643,75 @@ public final class BrowserManager: ObservableObject {
         persistHistory()
     }
 
+    public func switchEngine(to newEngine: BrowserEngineChoice) {
+        guard settings.engine != newEngine else { return }
+        let oldEngine = settings.engine
+        settings.engine = newEngine
+
+        // Snapshot current tabs & active index, then rebuild on new engine preserving tab IDs
+        let snapshots = tabs.map { (id: $0.id, url: $0.url, isPrivate: $0.isPrivate, wasActive: $0.id == activeTabID) }
+        var rebuilt: [BrowserTab] = []
+        var newActiveID: UUID?
+
+        for snap in snapshots {
+            let t = BrowserTab(
+                id: snap.id,
+                isPrivate: snap.isPrivate,
+                settings: settings,
+                extensionDirectories: activeExtensionDirectories
+            )
+            wireTabCallbacks(t)
+            rebuilt.append(t)
+            if snap.wasActive { newActiveID = t.id }
+        }
+        tabs = rebuilt
+        activeTabID = newActiveID ?? rebuilt[0].id
+
+        Task { @MainActor [weak self] in
+            let synced = await Self.syncCookies(from: oldEngine, to: newEngine)
+            for (idx, snap) in snapshots.enumerated() {
+                if let u = snap.url, idx < rebuilt.count {
+                    rebuilt[idx].load(u)
+                }
+            }
+            self?.showToast("Engine: \(newEngine.shortLabel) (\(synced) cookies synced)")
+        }
+    }
+
+    private static func syncCookies(from source: BrowserEngineChoice, to target: BrowserEngineChoice) async -> Int {
+        guard source != target else { return 0 }
+        let cwkStore = CWKWebsiteDataStore.default().httpCookieStore
+        let wkStore = WKWebsiteDataStore.default().httpCookieStore
+        if source == .blink {
+            let cookies: [HTTPCookie] = await withCheckedContinuation { c in
+                cwkStore.getAllCookies { c.resume(returning: $0) }
+            }
+            for cookie in cookies {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    wkStore.setCookie(cookie) { c.resume() }
+                }
+            }
+            return cookies.count
+        } else {
+            let cookies: [HTTPCookie] = await withCheckedContinuation { c in
+                wkStore.getAllCookies { c.resume(returning: $0) }
+            }
+            for cookie in cookies {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    cwkStore.setCookie(cookie) { c.resume() }
+                }
+            }
+            return cookies.count
+        }
+    }
+
     public func clearAllWebsiteData() {
         clearHistory()
         let allTypes = CWKWebsiteDataStore.allWebsiteDataTypes()
         CWKWebsiteDataStore.default().removeData(ofTypes: allTypes, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in
+                let wkTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+                await WKWebsiteDataStore.default().removeData(ofTypes: wkTypes, modifiedSince: .distantPast)
                 self?.showToast("Cleared cookies, caches & history")
             }
         }

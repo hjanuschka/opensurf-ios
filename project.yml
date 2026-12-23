@@ -144,7 +144,6 @@ targets:
     sources:
       - path: RunUntilBrowserApp
       - path: EmbedApp/OnDeviceDevToolsView.swift
-      - path: EmbedApp/Resources/Assets.xcassets
       - path: App/Resources/PrivacyInfo.xcprivacy
         buildPhase: resources
       - path: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/resources/chromium_webkit.pak

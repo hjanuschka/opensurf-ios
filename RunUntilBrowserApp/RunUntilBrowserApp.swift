@@ -16,10 +16,10 @@ private enum BrowserTheme {
     static let dim = Color(red: 0x9C / 255.0, green: 0xA3 / 255.0, blue: 0xAF / 255.0)
 }
 
-private struct BlinkWebViewContainer: UIViewRepresentable {
-    let webView: CWKWebView
-    func makeUIView(context: Context) -> CWKWebView { webView }
-    func updateUIView(_ uiView: CWKWebView, context: Context) {}
+private struct BrowserEngineContainer: UIViewRepresentable {
+    let view: UIView
+    func makeUIView(context: Context) -> UIView { view }
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 private struct ShareSheetView: UIViewControllerRepresentable {
@@ -241,7 +241,7 @@ private struct ActiveTabObservedView: View {
 
                 // Main Content Viewport or Start Page
                 if tab.url != nil {
-                    BlinkWebViewContainer(webView: tab.webView)
+                    BrowserEngineContainer(view: tab.containerView)
                         .id(tab.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -409,8 +409,8 @@ private struct ActiveTabObservedView: View {
                     Divider().overlay(BrowserTheme.border).padding(.vertical, 2)
 
                     HStack(spacing: 12) {
-                        statPill("ENGINE", "BLINK \(CWKRuntime.chromiumVersion.prefix(3))", accent)
-                        statPill("MODE", CWKRuntime.isJITEnabled ? "4-PROC JIT" : "LOCKDOWN", BrowserTheme.green)
+                        statPill("ENGINE", manager.settings.engine.shortLabel, accent)
+                        statPill("MODE", manager.settings.engine == .blink ? (CWKRuntime.isJITEnabled ? "4-PROC JIT" : "LOCKDOWN") : "SYSTEM WK", BrowserTheme.green)
                         statPill("SEARCH", manager.settings.searchEngine.displayName.uppercased(), BrowserTheme.text)
                     }
                 }
@@ -745,6 +745,21 @@ private struct BrowserSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Browser Engine") {
+                    Picker("Active Engine", selection: Binding(
+                        get: { manager.settings.engine },
+                        set: { manager.switchEngine(to: $0) }
+                    )) {
+                        ForEach(BrowserEngineChoice.allCases) { eng in
+                            Text(eng.displayName).tag(eng)
+                        }
+                    }
+                    .tint(BrowserTheme.amber)
+                    Text("Switches seamlessly between 4-process Chromium/Blink (BEK) and Apple WebKit with automatic cookie handoff.")
+                        .font(.caption2)
+                        .foregroundStyle(BrowserTheme.dim)
+                }
+
                 Section("Search Engine (EU)") {
                     Picker("Default Search", selection: $manager.settings.searchEngine) {
                         ForEach(EUSearchEngine.allCases) { eng in
