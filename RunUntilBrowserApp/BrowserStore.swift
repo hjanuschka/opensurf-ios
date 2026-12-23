@@ -128,6 +128,18 @@ public struct HistoryEntry: Identifiable, Codable, Hashable {
     }
 }
 
+public struct DownloadedFile: Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    public let fileURL: URL
+    public let sizeBytes: Int64
+    public let createdAt: Date
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
 public struct BrowserSettings: Codable, Equatable {
     public var engine: BrowserEngineChoice = .blink
     public var searchEngine: EUSearchEngine = .duckduckgo
@@ -147,7 +159,7 @@ public struct UserInstalledExtension: Identifiable, Hashable {
 }
 
 // MARK: - Per-Tab Blink CWKWebView Delegate Proxy
-private final class TabNavDelegateProxy: NSObject, CWKNavigationDelegate, CWKUIDelegate {
+private final class TabNavDelegateProxy: NSObject, CWKNavigationDelegate, CWKUIDelegate, CWKDownloadDelegate {
     weak var tab: BrowserTab?
 
     func webView(_ webView: CWKWebView, didStartProvisionalNavigation navigation: CWKNavigation!) {
@@ -183,6 +195,36 @@ private final class TabNavDelegateProxy: NSObject, CWKNavigationDelegate, CWKUID
     func webViewWebContentProcessDidTerminate(_ webView: CWKWebView) {
         Task { @MainActor [weak self] in
             self?.tab?.handleProcessTerminated()
+        }
+    }
+
+    func webView(_ webView: CWKWebView, navigationAction: CWKNavigationAction, didBecome download: CWKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: CWKWebView, navigationResponse: CWKNavigationResponse, didBecome download: CWKDownload) {
+        download.delegate = self
+    }
+
+    func download(
+        _ download: CWKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeName = suggestedFilename.isEmpty ? "download.bin" : suggestedFilename
+        let dst = dir.appendingPathComponent(safeName)
+        try? FileManager.default.removeItem(at: dst)
+        completionHandler(dst)
+    }
+
+    func downloadDidFinish(_ download: CWKDownload) {
+        Task { @MainActor [weak self] in
+            self?.tab?.onDownloadFinished?()
         }
     }
 
@@ -250,6 +292,9 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var canGoBack: Bool = false
     @Published public var canGoForward: Bool = false
     @Published public var isDesktopMode: Bool = false
+    @Published public var isReaderMode: Bool = false
+    @Published public var isDarkWebMode: Bool = false
+    @Published public var thumbnail: UIImage?
     @Published public var lastError: String?
     @Published public var crashNotice: String?
 
@@ -270,6 +315,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
     private var progressObs: NSKeyValueObservation?
     public var onVisited: ((URL, String) -> Void)?
     public var onOpenInNewTab: ((URL) -> Void)?
+    public var onDownloadFinished: (() -> Void)?
 
     public init(
         id: UUID = UUID(),
@@ -436,8 +482,81 @@ public final class BrowserTab: ObservableObject, Identifiable {
         wkWebView?.findInteraction?.presentFindNavigator(showingReplace: false)
     }
 
+    public func toggleReaderMode() {
+        isReaderMode.toggle()
+        if !isReaderMode {
+            reload()
+            return
+        }
+        let readerJS = """
+        (() => {
+          const article = document.querySelector('article, main, [role="main"], #mw-content-text') || document.body;
+          const title = document.querySelector('h1')?.innerText || document.title || location.hostname;
+          const paragraphs = Array.from(article.querySelectorAll('p, h2, h3, li, blockquote'))
+            .map(el => el.outerHTML).slice(0, 120).join('');
+          document.head.innerHTML = `<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+              body { margin:0; padding:28px 20px 64px; background:#141417; color:#eceef2; font:18px/1.68 Georgia, -apple-system, serif; max-width:700px; margin-inline:auto; }
+              h1 { font:700 28px/1.25 -apple-system,sans-serif; color:#ffc107; margin:0 0 18px; }
+              h2, h3 { font-family:-apple-system,sans-serif; color:#f3f4f6; margin-top:26px; }
+              a { color:#60a5fa; }
+              blockquote { border-left:3px solid #ffc107; margin:16px 0; padding:4px 14px; color:#cbd5e1; }
+              img, svg, figure { max-width:100%; height:auto; border-radius:8px; }
+            </style>`;
+          document.body.innerHTML = `<div style="font:700 11px ui-monospace,Menlo,monospace;color:#4ade80;letter-spacing:.08em;margin-bottom:8px;">READER MODE // RUNUNTIL</div><h1>${title}</h1>` + (paragraphs || article.innerText);
+          window.scrollTo(0, 0);
+        })();
+        """
+        blinkWebView?.evaluateJavaScript(readerJS, completionHandler: nil)
+        wkWebView?.evaluateJavaScript(readerJS, completionHandler: nil)
+    }
+
+    public func toggleDarkWebMode() {
+        isDarkWebMode.toggle()
+        let js: String
+        if isDarkWebMode {
+            js = """
+            (() => {
+              let s = document.getElementById('__rununtil_dark_web');
+              if (!s) {
+                s = document.createElement('style');
+                s.id = '__rununtil_dark_web';
+                s.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; } img, video, picture, canvas, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }';
+                (document.head || document.documentElement).appendChild(s);
+              }
+            })();
+            """
+        } else {
+            js = "document.getElementById('__rununtil_dark_web')?.remove();"
+        }
+        blinkWebView?.evaluateJavaScript(js, completionHandler: nil)
+        wkWebView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    public func captureThumbnail() {
+        guard url != nil else { return }
+        if let b = blinkWebView {
+            let cfg = CWKSnapshotConfiguration()
+            cfg.snapshotWidth = NSNumber(value: 360)
+            b.takeSnapshot(with: cfg) { [weak self] img, _ in
+                if let img {
+                    Task { @MainActor [weak self] in self?.thumbnail = img }
+                }
+            }
+        } else if let w = wkWebView {
+            let cfg = WKSnapshotConfiguration()
+            cfg.snapshotWidth = NSNumber(value: 360)
+            w.takeSnapshot(with: cfg) { [weak self] img, _ in
+                if let img {
+                    Task { @MainActor [weak self] in self?.thumbnail = img }
+                }
+            }
+        }
+    }
+
     fileprivate func handleStart(url newURL: URL?) {
         isLoading = true
+        isReaderMode = false
         lastError = nil
         if let newURL { self.url = newURL }
     }
@@ -460,6 +579,13 @@ public final class BrowserTab: ObservableObject, Identifiable {
         canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
         if !isPrivate, let resolvedURL {
             onVisited?(resolvedURL, resolvedTitle)
+        }
+        if isDarkWebMode {
+            isDarkWebMode = false
+            toggleDarkWebMode()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.captureThumbnail()
         }
     }
 
@@ -489,6 +615,7 @@ public final class BrowserManager: ObservableObject {
     @Published public var activeTabID: UUID
     @Published public var bookmarks: [BrowserBookmark]
     @Published public var history: [HistoryEntry]
+    @Published public var downloads: [DownloadedFile] = []
     @Published public var settings: BrowserSettings {
         didSet { persistSettings() }
     }
@@ -535,6 +662,7 @@ public final class BrowserManager: ObservableObject {
         }
 
         self.installedExtensions = Self.discoverUserExtensions()
+        self.downloads = Self.discoverDownloads()
         let first = BrowserTab(isPrivate: false, settings: loadedSettings)
         self.tabs = [first]
         self.activeTabID = first.id
@@ -548,6 +676,40 @@ public final class BrowserManager: ObservableObject {
         tab.onOpenInNewTab = { [weak self] url in
             self?.newTab(url: url, isPrivate: tab.isPrivate)
         }
+        tab.onDownloadFinished = { [weak self] in
+            self?.refreshDownloads()
+            self?.showToast("Download saved to Files")
+        }
+    }
+
+    public func refreshDownloads() {
+        downloads = Self.discoverDownloads()
+    }
+
+    public func removeDownload(_ item: DownloadedFile) {
+        try? FileManager.default.removeItem(at: item.fileURL)
+        refreshDownloads()
+    }
+
+    private static func discoverDownloads() -> [DownloadedFile] {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return urls.compactMap { u in
+            let rv = try? u.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
+            return DownloadedFile(
+                id: u.lastPathComponent,
+                name: u.lastPathComponent,
+                fileURL: u,
+                sizeBytes: Int64(rv?.fileSize ?? 0),
+                createdAt: rv?.creationDate ?? Date()
+            )
+        }.sorted(by: { $0.createdAt > $1.createdAt })
     }
 
     private var activeExtensionDirectories: [URL] {

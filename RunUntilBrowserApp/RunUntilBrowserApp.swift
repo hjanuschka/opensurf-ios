@@ -132,6 +132,7 @@ public struct RunUntilBrowserRootView: View {
 
 // Observes the active tab's @Published properties cleanly
 private struct ActiveTabObservedView: View {
+    @Environment(\.horizontalSizeClass) private var hSizeClass
     @ObservedObject var manager: BrowserManager
     @ObservedObject var tab: BrowserTab
     @Binding var omniboxText: String
@@ -149,6 +150,12 @@ private struct ActiveTabObservedView: View {
             BrowserTheme.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
+                // iPad / Wide-screen Desktop-style Horizontal Tab Strip
+                if hSizeClass == .regular {
+                    iPadTabStrip
+                    Rectangle().fill(BrowserTheme.border).frame(height: 1)
+                }
+
                 // Top Omnibox Chrome
                 HStack(spacing: 8) {
                     if tab.isPrivate {
@@ -266,6 +273,7 @@ private struct ActiveTabObservedView: View {
 
                     // Tab Switcher Pill
                     Button {
+                        tab.captureThumbnail()
                         showTabsSheet = true
                     } label: {
                         ZStack {
@@ -303,6 +311,22 @@ private struct ActiveTabObservedView: View {
                                 Label(
                                     tab.isDesktopMode ? "Request Mobile Site" : "Request Desktop Site",
                                     systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer"
+                                )
+                            }
+                            Button {
+                                tab.toggleReaderMode()
+                            } label: {
+                                Label(
+                                    tab.isReaderMode ? "Exit Reader Mode" : "Reader Mode",
+                                    systemImage: "doc.plaintext"
+                                )
+                            }
+                            Button {
+                                tab.toggleDarkWebMode()
+                            } label: {
+                                Label(
+                                    tab.isDarkWebMode ? "Disable Dark Web" : "Dark Web Mode",
+                                    systemImage: tab.isDarkWebMode ? "sun.max" : "moon.fill"
                                 )
                             }
                             Divider()
@@ -367,6 +391,74 @@ private struct ActiveTabObservedView: View {
         .onChange(of: manager.activeTabID) { _, _ in
             omniboxText = manager.activeTab.url?.absoluteString ?? ""
         }
+    }
+
+    private var iPadTabStrip: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(manager.tabs) { t in
+                        let selected = t.id == manager.activeTabID
+                        let tabAccent = t.isPrivate ? BrowserTheme.purple : BrowserTheme.amber
+                        HStack(spacing: 6) {
+                            Image(systemName: t.isPrivate ? "eye.slash.fill" : "globe")
+                                .font(.system(size: 10))
+                                .foregroundStyle(selected ? tabAccent : BrowserTheme.dim)
+                            Text(t.title.isEmpty ? "Start Page" : t.title)
+                                .font(.system(size: 11, weight: selected ? .bold : .regular, design: .monospaced))
+                                .foregroundStyle(selected ? BrowserTheme.text : BrowserTheme.dim)
+                                .lineLimit(1)
+                                .frame(maxWidth: 160, alignment: .leading)
+                            Button {
+                                manager.closeTab(t)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(BrowserTheme.dim)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(selected ? BrowserTheme.card : BrowserTheme.bg)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(selected ? tabAccent : BrowserTheme.border, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .onTapGesture {
+                            manager.activeTabID = t.id
+                            omniboxText = t.url?.absoluteString ?? ""
+                        }
+                    }
+                }
+                .padding(.leading, 12)
+            }
+            Button {
+                _ = manager.newTab(isPrivate: false)
+                omniboxText = ""
+            } label: {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(BrowserTheme.amber)
+                    .padding(7)
+                    .background(BrowserTheme.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            Button {
+                _ = manager.newTab(isPrivate: true)
+                omniboxText = ""
+            } label: {
+                Image(systemName: "eye.slash")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(BrowserTheme.purple)
+                    .padding(7)
+                    .background(BrowserTheme.purple.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .padding(.trailing, 12)
+        }
+        .padding(.vertical, 6)
+        .background(BrowserTheme.surface)
     }
 
     private func navButton(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -615,14 +707,15 @@ private struct TabCard: View {
     var body: some View {
         let accent = tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
                     Image(systemName: tab.isPrivate ? "eye.slash.fill" : "globe")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(accent)
-                    Text(tab.isPrivate ? "PRIVATE" : "BLINK")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(accent)
+                    Text(tab.title.isEmpty ? "Start Page" : tab.title)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.text)
+                        .lineLimit(1)
                     Spacer()
                     Button(action: onClose) {
                         Image(systemName: "xmark.circle.fill")
@@ -630,30 +723,44 @@ private struct TabCard: View {
                             .foregroundStyle(BrowserTheme.dim)
                     }
                 }
-                Text(tab.title.isEmpty ? "Start Page" : tab.title)
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(BrowserTheme.text)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                Text(tab.url?.host ?? "Start Page")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(BrowserTheme.dim)
-                    .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(BrowserTheme.surface)
+
+                if let thumb = tab.thumbnail {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 112)
+                        .clipped()
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tab.isPrivate ? "PRIVATE · NON-PERSISTENT" : tab.engine.shortLabel)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(accent)
+                        Text(tab.url?.host ?? "Start Page")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.dim)
+                            .lineLimit(2)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112, alignment: .topLeading)
+                    .background(BrowserTheme.card)
+                }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
             .background(BrowserTheme.card)
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(isActive ? accent : BrowserTheme.border, lineWidth: isActive ? 2 : 1))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(isActive ? accent : BrowserTheme.border, lineWidth: isActive ? 2 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
         }
     }
 }
 
-// MARK: - Bookmarks & History Sheet
+// MARK: - Bookmarks, History & Downloads Sheet
 private struct LibrarySheet: View {
     @ObservedObject var manager: BrowserManager
     let onOpen: (URL) -> Void
     @State private var segment = 0
+    @State private var shareDownloadURL: URL? = nil
 
     var body: some View {
         ZStack {
@@ -663,6 +770,7 @@ private struct LibrarySheet: View {
                     Picker("", selection: $segment) {
                         Text("Bookmarks (\(manager.bookmarks.count))").tag(0)
                         Text("History (\(manager.history.count))").tag(1)
+                        Text("Downloads (\(manager.downloads.count))").tag(2)
                     }
                     .pickerStyle(.segmented)
                 }
@@ -696,7 +804,7 @@ private struct LibrarySheet: View {
                         }
                     }
                     .scrollContentBackground(.hidden)
-                } else {
+                } else if segment == 1 {
                     VStack(spacing: 0) {
                         if !manager.history.isEmpty {
                             HStack {
@@ -728,10 +836,67 @@ private struct LibrarySheet: View {
                         }
                         .scrollContentBackground(.hidden)
                     }
+                } else {
+                    if manager.downloads.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.largeTitle)
+                                .foregroundStyle(BrowserTheme.dim)
+                            Text("No Downloads Yet")
+                                .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                .foregroundStyle(BrowserTheme.text)
+                            Text("Downloaded files are saved locally in Documents/Downloads.")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.dim)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        List {
+                            ForEach(manager.downloads) { dl in
+                                Button {
+                                    shareDownloadURL = dl.fileURL
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "doc.fill")
+                                            .foregroundStyle(BrowserTheme.amber)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(dl.name)
+                                                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                                                .foregroundStyle(BrowserTheme.text)
+                                            Text(dl.formattedSize)
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(BrowserTheme.dim)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "square.and.arrow.up")
+                                            .font(.caption)
+                                            .foregroundStyle(BrowserTheme.amber)
+                                    }
+                                }
+                                .listRowBackground(BrowserTheme.card)
+                            }
+                            .onDelete { offsets in
+                                for idx in offsets {
+                                    manager.removeDownload(manager.downloads[idx])
+                                }
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
                 }
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear { manager.refreshDownloads() }
+        .sheet(isPresented: Binding(
+            get: { shareDownloadURL != nil },
+            set: { if !$0 { shareDownloadURL = nil } }
+        )) {
+            if let shareDownloadURL {
+                ShareSheetView(items: [shareDownloadURL])
+                    .presentationDetents([.medium, .large])
+            }
+        }
     }
 }
 
