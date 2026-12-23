@@ -147,6 +147,41 @@ public struct BrowserSettings: Codable, Equatable {
     public var httpsFirst: Bool = true
     public var developerToolsOptIn: Bool = false
     public var extensionsOptIn: Bool = false
+    public var engineCompareSplitMode: Bool = false
+
+    public init(
+        engine: BrowserEngineChoice = .blink,
+        searchEngine: EUSearchEngine = .duckduckgo,
+        blockThirdPartyCookies: Bool = true,
+        httpsFirst: Bool = true,
+        developerToolsOptIn: Bool = false,
+        extensionsOptIn: Bool = false,
+        engineCompareSplitMode: Bool = false
+    ) {
+        self.engine = engine
+        self.searchEngine = searchEngine
+        self.blockThirdPartyCookies = blockThirdPartyCookies
+        self.httpsFirst = httpsFirst
+        self.developerToolsOptIn = developerToolsOptIn
+        self.extensionsOptIn = extensionsOptIn
+        self.engineCompareSplitMode = engineCompareSplitMode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case engine, searchEngine, blockThirdPartyCookies, httpsFirst
+        case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        engine = try c.decodeIfPresent(BrowserEngineChoice.self, forKey: .engine) ?? .blink
+        searchEngine = try c.decodeIfPresent(EUSearchEngine.self, forKey: .searchEngine) ?? .duckduckgo
+        blockThirdPartyCookies = try c.decodeIfPresent(Bool.self, forKey: .blockThirdPartyCookies) ?? true
+        httpsFirst = try c.decodeIfPresent(Bool.self, forKey: .httpsFirst) ?? true
+        developerToolsOptIn = try c.decodeIfPresent(Bool.self, forKey: .developerToolsOptIn) ?? false
+        extensionsOptIn = try c.decodeIfPresent(Bool.self, forKey: .extensionsOptIn) ?? false
+        engineCompareSplitMode = try c.decodeIfPresent(Bool.self, forKey: .engineCompareSplitMode) ?? false
+    }
 }
 
 public struct UserInstalledExtension: Identifiable, Hashable {
@@ -321,11 +356,13 @@ public final class BrowserTab: ObservableObject, Identifiable {
         id: UUID = UUID(),
         isPrivate: Bool = false,
         settings: BrowserSettings,
-        extensionDirectories: [URL] = []
+        extensionDirectories: [URL] = [],
+        engineOverride: BrowserEngineChoice? = nil
     ) {
+        let chosenEngine = engineOverride ?? settings.engine
         self.id = id
         self.isPrivate = isPrivate
-        self.engine = settings.engine
+        self.engine = chosenEngine
 
         let darkBg = UIColor(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1.0)
         let rc = UIRefreshControl()
@@ -333,7 +370,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
             ? UIColor(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
             : UIColor(red: 1.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0, alpha: 1.0)
 
-        if settings.engine == .blink {
+        if chosenEngine == .blink {
             let cfg = CWKWebViewConfiguration()
             cfg.websiteDataStore = isPrivate ? CWKWebsiteDataStore.nonPersistent() : CWKWebsiteDataStore.default()
             cfg.allowsInlineMediaPlayback = true
@@ -613,6 +650,10 @@ public final class BrowserManager: ObservableObject {
 
     @Published public var tabs: [BrowserTab] = []
     @Published public var activeTabID: UUID
+    @Published public var isSplitViewActive: Bool = false
+    @Published public var splitSecondaryTabID: UUID? = nil
+    @Published public var focusedSplitPane: Int = 0
+    @Published public var compareCompanionTab: BrowserTab? = nil
     @Published public var bookmarks: [BrowserBookmark]
     @Published public var history: [HistoryEntry]
     @Published public var downloads: [DownloadedFile] = []
@@ -626,6 +667,138 @@ public final class BrowserManager: ObservableObject {
 
     public var activeTab: BrowserTab {
         tabs.first(where: { $0.id == activeTabID }) ?? tabs[0]
+    }
+
+    public var splitSecondaryTab: BrowserTab? {
+        guard let sid = splitSecondaryTabID, sid != activeTabID else { return nil }
+        return tabs.first(where: { $0.id == sid })
+    }
+
+    public var focusedTab: BrowserTab {
+        if isSplitViewActive && !settings.engineCompareSplitMode && focusedSplitPane == 1,
+           let sec = splitSecondaryTab {
+            return sec
+        }
+        return activeTab
+    }
+
+    /// Left pane (CWKWebView / Blink) when Engine Compare Split View is enabled.
+    public var compareBlinkTab: BrowserTab {
+        if activeTab.engine == .blink { return activeTab }
+        return ensureCompareCompanion(engine: .blink)
+    }
+
+    /// Right pane (WKWebView / Apple WebKit) when Engine Compare Split View is enabled.
+    public var compareWebKitTab: BrowserTab {
+        if activeTab.engine == .webkit { return activeTab }
+        return ensureCompareCompanion(engine: .webkit)
+    }
+
+    private func ensureCompareCompanion(engine: BrowserEngineChoice) -> BrowserTab {
+        if let existing = compareCompanionTab, existing.engine == engine {
+            return existing
+        }
+        let created = BrowserTab(
+            isPrivate: activeTab.isPrivate,
+            settings: settings,
+            extensionDirectories: activeExtensionDirectories,
+            engineOverride: engine
+        )
+        compareCompanionTab = created
+        if let u = activeTab.url {
+            created.load(u)
+        }
+        return created
+    }
+
+    public func toggleIPadSplitView() {
+        if settings.engineCompareSplitMode {
+            setEngineCompareSplitMode(false)
+            return
+        }
+        if isSplitViewActive {
+            isSplitViewActive = false
+            focusedSplitPane = 0
+            showToast("Split View closed")
+        } else {
+            if let other = tabs.first(where: { $0.id != activeTabID }) {
+                splitSecondaryTabID = other.id
+            } else {
+                let sec = BrowserTab(
+                    isPrivate: false,
+                    settings: settings,
+                    extensionDirectories: activeExtensionDirectories
+                )
+                wireTabCallbacks(sec)
+                tabs.append(sec)
+                splitSecondaryTabID = sec.id
+            }
+            isSplitViewActive = true
+            focusedSplitPane = 0
+            showToast("iPad Split View enabled")
+        }
+    }
+
+    public func setEngineCompareSplitMode(_ enabled: Bool) {
+        settings.engineCompareSplitMode = enabled
+        if enabled {
+            isSplitViewActive = false
+            focusedSplitPane = 0
+            let companionEngine: BrowserEngineChoice = (activeTab.engine == .blink) ? .webkit : .blink
+            let comp = ensureCompareCompanion(engine: companionEngine)
+            if let u = activeTab.url {
+                comp.load(u)
+            }
+            showToast("Engine Compare: CWKWebView vs WKWebView")
+        } else {
+            compareCompanionTab = nil
+            showToast("Single-engine view restored")
+        }
+    }
+
+    public func loadURL(_ url: URL) {
+        if settings.engineCompareSplitMode {
+            compareBlinkTab.load(url)
+            compareWebKitTab.load(url)
+        } else {
+            focusedTab.load(url)
+        }
+    }
+
+    public func reloadActive() {
+        if settings.engineCompareSplitMode {
+            compareBlinkTab.reload()
+            compareWebKitTab.reload()
+        } else {
+            focusedTab.reload()
+        }
+    }
+
+    public func stopActive() {
+        if settings.engineCompareSplitMode {
+            compareBlinkTab.stopLoading()
+            compareWebKitTab.stopLoading()
+        } else {
+            focusedTab.stopLoading()
+        }
+    }
+
+    public func goBackActive() {
+        if settings.engineCompareSplitMode {
+            if compareBlinkTab.canGoBack { compareBlinkTab.goBack() }
+            if compareWebKitTab.canGoBack { compareWebKitTab.goBack() }
+        } else {
+            focusedTab.goBack()
+        }
+    }
+
+    public func goForwardActive() {
+        if settings.engineCompareSplitMode {
+            if compareBlinkTab.canGoForward { compareBlinkTab.goForward() }
+            if compareWebKitTab.canGoForward { compareWebKitTab.goForward() }
+        } else {
+            focusedTab.goForward()
+        }
     }
 
     private static var userExtensionsDir: URL {
@@ -738,11 +911,25 @@ public final class BrowserManager: ObservableObject {
     public func closeTab(_ tab: BrowserTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tabs.remove(at: idx)
+        if splitSecondaryTabID == tab.id {
+            splitSecondaryTabID = tabs.first(where: { $0.id != activeTabID })?.id
+            if splitSecondaryTabID == nil {
+                isSplitViewActive = false
+                focusedSplitPane = 0
+            }
+        }
         if tabs.isEmpty {
             _ = newTab(isPrivate: false)
         } else if activeTabID == tab.id {
             let nextIdx = min(idx, tabs.count - 1)
             activeTabID = tabs[nextIdx].id
+            if splitSecondaryTabID == activeTabID {
+                splitSecondaryTabID = tabs.first(where: { $0.id != activeTabID })?.id
+                if splitSecondaryTabID == nil {
+                    isSplitViewActive = false
+                    focusedSplitPane = 0
+                }
+            }
         }
     }
 
@@ -752,7 +939,7 @@ public final class BrowserManager: ObservableObject {
             engine: settings.searchEngine,
             httpsFirst: settings.httpsFirst
         ) else { return }
-        activeTab.load(url)
+        loadURL(url)
     }
 
     /// Handles external `http://` and `https://` links when invoked as iOS Default Browser.

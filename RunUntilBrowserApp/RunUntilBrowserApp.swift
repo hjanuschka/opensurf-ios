@@ -43,7 +43,7 @@ public struct RunUntilBrowserRootView: View {
     @State private var shareURL: URL? = nil
     @State private var didApplyLaunchArgs: Bool = false
 
-    private var activeTab: BrowserTab { manager.activeTab }
+    private var activeTab: BrowserTab { manager.focusedTab }
     private var accent: Color { activeTab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
 
     public init() {}
@@ -68,7 +68,13 @@ public struct RunUntilBrowserRootView: View {
         .onAppear {
             guard !didApplyLaunchArgs else { return }
             didApplyLaunchArgs = true
-            for arg in ProcessInfo.processInfo.arguments {
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("--engine-compare") {
+                manager.setEngineCompareSplitMode(true)
+            } else if args.contains("--split-view") {
+                manager.toggleIPadSplitView()
+            }
+            for arg in args {
                 if arg.hasPrefix("--auto-url=") {
                     let raw = String(arg.dropFirst("--auto-url=".count))
                     omniboxText = raw
@@ -92,7 +98,7 @@ public struct RunUntilBrowserRootView: View {
             LibrarySheet(manager: manager) { chosenURL in
                 showLibrarySheet = false
                 omniboxText = chosenURL.absoluteString
-                manager.activeTab.load(chosenURL)
+                manager.loadURL(chosenURL)
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -196,7 +202,7 @@ private struct ActiveTabObservedView: View {
                         }
                     } else if tab.url != nil {
                         Button {
-                            if tab.isLoading { tab.stopLoading() } else { tab.reload() }
+                            if tab.isLoading { manager.stopActive() } else { manager.reloadActive() }
                         } label: {
                             Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                                 .font(.caption.weight(.bold))
@@ -246,8 +252,12 @@ private struct ActiveTabObservedView: View {
                     .background(BrowserTheme.card)
                 }
 
-                // Main Content Viewport or Start Page
-                if tab.url != nil {
+                // Main Content Viewport: Engine Compare Split, iPad 2-Tab Split, or Single Tab
+                if manager.settings.engineCompareSplitMode {
+                    engineCompareSplitViewport
+                } else if hSizeClass == .regular, manager.isSplitViewActive, let secondary = manager.splitSecondaryTab {
+                    iPadTwoTabSplitViewport(leftTab: manager.activeTab, rightTab: secondary)
+                } else if tab.url != nil {
                     BrowserEngineContainer(view: tab.containerView)
                         .id(tab.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -258,8 +268,8 @@ private struct ActiveTabObservedView: View {
                 // Bottom Browser Navigation Bar
                 Rectangle().fill(BrowserTheme.border).frame(height: 1)
                 HStack(spacing: 0) {
-                    navButton("chevron.backward", enabled: tab.canGoBack) { tab.goBack() }
-                    navButton("chevron.forward", enabled: tab.canGoForward) { tab.goForward() }
+                    navButton("chevron.backward", enabled: tab.canGoBack) { manager.goBackActive() }
+                    navButton("chevron.forward", enabled: tab.canGoForward) { manager.goForwardActive() }
 
                     // Share
                     navButton("square.and.arrow.up", enabled: tab.url != nil) {
@@ -389,7 +399,135 @@ private struct ActiveTabObservedView: View {
             }
         }
         .onChange(of: manager.activeTabID) { _, _ in
-            omniboxText = manager.activeTab.url?.absoluteString ?? ""
+            omniboxText = manager.focusedTab.url?.absoluteString ?? ""
+        }
+        .onChange(of: manager.focusedSplitPane) { _, _ in
+            omniboxText = manager.focusedTab.url?.absoluteString ?? ""
+        }
+    }
+
+    @ViewBuilder
+    private var engineCompareSplitViewport: some View {
+        let blinkPane = manager.compareBlinkTab
+        let webkitPane = manager.compareWebKitTab
+        if blinkPane.url == nil && webkitPane.url == nil {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.split.2x1.fill")
+                        .foregroundStyle(BrowserTheme.amber)
+                    Text("ENGINE COMPARE SPLIT VIEW · ENTER ANY SINGLE URL TO LOAD BLINK vs WEBKIT SIDE BY SIDE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.amber)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Exit") { manager.setEngineCompareSplitMode(false) }
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.dim)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(BrowserTheme.amber.opacity(0.10))
+                Rectangle().fill(BrowserTheme.border).frame(height: 1)
+                startPage
+            }
+        } else if hSizeClass == .regular {
+            HStack(spacing: 0) {
+                EngineComparePaneView(
+                    tab: blinkPane,
+                    badge: "BLINK \(CWKRuntime.chromiumVersion.prefix(3)) · CWKWebView",
+                    badgeColor: BrowserTheme.amber,
+                    onCloseCompare: { manager.setEngineCompareSplitMode(false) }
+                )
+                Rectangle().fill(BrowserTheme.amber.opacity(0.55)).frame(width: 2)
+                EngineComparePaneView(
+                    tab: webkitPane,
+                    badge: "APPLE WEBKIT · WKWebView",
+                    badgeColor: Color(red: 0x60 / 255.0, green: 0xA5 / 255.0, blue: 0xFA / 255.0),
+                    onCloseCompare: nil
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 0) {
+                EngineComparePaneView(
+                    tab: blinkPane,
+                    badge: "BLINK \(CWKRuntime.chromiumVersion.prefix(3)) · CWKWebView",
+                    badgeColor: BrowserTheme.amber,
+                    onCloseCompare: { manager.setEngineCompareSplitMode(false) }
+                )
+                Rectangle().fill(BrowserTheme.amber.opacity(0.55)).frame(height: 2)
+                EngineComparePaneView(
+                    tab: webkitPane,
+                    badge: "APPLE WEBKIT · WKWebView",
+                    badgeColor: Color(red: 0x60 / 255.0, green: 0xA5 / 255.0, blue: 0xFA / 255.0),
+                    onCloseCompare: nil
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func iPadTwoTabSplitViewport(leftTab: BrowserTab, rightTab: BrowserTab) -> some View {
+        HStack(spacing: 0) {
+            iPadSplitPane(paneIndex: 0, paneTab: leftTab)
+            Rectangle().fill(BrowserTheme.border).frame(width: 2)
+            iPadSplitPane(paneIndex: 1, paneTab: rightTab)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func iPadSplitPane(paneIndex: Int, paneTab: BrowserTab) -> some View {
+        let isFocused = manager.focusedSplitPane == paneIndex
+        let paneAccent = paneTab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isFocused ? paneAccent : BrowserTheme.dim.opacity(0.35))
+                    .frame(width: 7, height: 7)
+                Text(paneTab.title.isEmpty ? "Start Page" : paneTab.title)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isFocused ? BrowserTheme.text : BrowserTheme.dim)
+                    .lineLimit(1)
+                Spacer()
+                Text(paneTab.url?.host ?? "NEW TAB")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.dim)
+                    .lineLimit(1)
+                if paneIndex == 1 {
+                    Button {
+                        manager.toggleIPadSplitView()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(BrowserTheme.dim)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(isFocused ? paneAccent.opacity(0.12) : BrowserTheme.surface)
+            .onTapGesture {
+                manager.focusedSplitPane = paneIndex
+                omniboxText = paneTab.url?.absoluteString ?? ""
+            }
+            Rectangle().fill(isFocused ? paneAccent : BrowserTheme.border).frame(height: 1)
+
+            if paneTab.url != nil {
+                BrowserEngineContainer(view: paneTab.containerView)
+                    .id(paneTab.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        if manager.focusedSplitPane != paneIndex {
+                            manager.focusedSplitPane = paneIndex
+                            omniboxText = paneTab.url?.absoluteString ?? ""
+                        }
+                    })
+            } else {
+                startPage
+                    .simultaneousGesture(TapGesture().onEnded {
+                        manager.focusedSplitPane = paneIndex
+                    })
+            }
         }
     }
 
@@ -433,6 +571,17 @@ private struct ActiveTabObservedView: View {
                 }
                 .padding(.leading, 12)
             }
+            Button {
+                manager.toggleIPadSplitView()
+            } label: {
+                Image(systemName: (manager.isSplitViewActive || manager.settings.engineCompareSplitMode) ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle((manager.isSplitViewActive || manager.settings.engineCompareSplitMode) ? BrowserTheme.bg : BrowserTheme.amber)
+                    .padding(7)
+                    .background((manager.isSplitViewActive || manager.settings.engineCompareSplitMode) ? BrowserTheme.amber : BrowserTheme.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .accessibilityLabel("iPad Split View")
             Button {
                 _ = manager.newTab(isPrivate: false)
                 omniboxText = ""
@@ -527,7 +676,7 @@ private struct ActiveTabObservedView: View {
                         Button {
                             if let u = URL(string: bm.urlString) {
                                 omniboxText = bm.urlString
-                                tab.load(u)
+                                manager.loadURL(u)
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
@@ -574,7 +723,7 @@ private struct ActiveTabObservedView: View {
                             Button {
                                 if let u = URL(string: item.urlString) {
                                     omniboxText = item.urlString
-                                    tab.load(u)
+                                    manager.loadURL(u)
                                 }
                             } label: {
                                 HStack {
@@ -923,6 +1072,16 @@ private struct BrowserSettingsSheet: View {
                     Text("Switches seamlessly between 4-process Chromium/Blink (BEK) and Apple WebKit with automatic cookie handoff.")
                         .font(.caption2)
                         .foregroundStyle(BrowserTheme.dim)
+
+                    Toggle("Split View: Blink vs WebKit (Single URL)", isOn: Binding(
+                        get: { manager.settings.engineCompareSplitMode },
+                        set: { manager.setEngineCompareSplitMode($0) }
+                    ))
+                    .tint(BrowserTheme.amber)
+
+                    Text("Opt-in feature flag: renders CWKWebView (Chromium/Blink) and WKWebView (Apple WebKit) side by side from one shared URL bar.")
+                        .font(.caption2)
+                        .foregroundStyle(BrowserTheme.dim)
                 }
 
                 Section("Search Engine (EU)") {
@@ -1010,6 +1169,58 @@ struct RunUntilBrowserMainApp: App {
     var body: some Scene {
         WindowGroup {
             RunUntilBrowserRootView()
+        }
+    }
+}
+
+// MARK: - Single-URL Engine Comparison Split Pane (CWKWebView vs WKWebView)
+private struct EngineComparePaneView: View {
+    @ObservedObject var tab: BrowserTab
+    let badge: String
+    let badgeColor: Color
+    let onCloseCompare: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(badge)
+                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.bg)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(badgeColor)
+                    .clipShape(Capsule())
+                Text(tab.title.isEmpty ? (tab.url?.host ?? "Loading...") : tab.title)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.dim)
+                    .lineLimit(1)
+                Spacer()
+                if tab.isLoading {
+                    ProgressView()
+                        .scaleEffect(0.6)
+                        .tint(badgeColor)
+                }
+                if let onCloseCompare {
+                    Button(action: onCloseCompare) {
+                        Text("1×")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.dim)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(BrowserTheme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(BrowserTheme.surface)
+
+            Rectangle().fill(badgeColor.opacity(0.45)).frame(height: 1)
+
+            BrowserEngineContainer(view: tab.containerView)
+                .id(tab.id)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

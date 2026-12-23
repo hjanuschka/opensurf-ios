@@ -83,4 +83,32 @@ final class RunUntilBrowserTests: XCTestCase {
         }
         XCTAssertEqual(result as? String, "RunUntil Blink OK|BLINK")
     }
+
+    func testIPadSplitViewAndOptInEngineCompareSingleURL() throws {
+        let manager = BrowserManager()
+        XCTAssertFalse(manager.settings.engineCompareSplitMode, "Engine Compare Split View must default OFF")
+        XCTAssertFalse(manager.isSplitViewActive)
+
+        // 1. iPad 2-tab Split View opens a secondary tab cleanly
+        manager.toggleIPadSplitView()
+        XCTAssertTrue(manager.isSplitViewActive)
+        XCTAssertNotNil(manager.splitSecondaryTab)
+        XCTAssertEqual(manager.tabs.count, 2)
+        manager.toggleIPadSplitView()
+        XCTAssertFalse(manager.isSplitViewActive)
+
+        // 2. Opt-in Settings flag: Single-URL CWKWebView (Blink) vs WKWebView (Apple WebKit)
+        manager.setEngineCompareSplitMode(true)
+        XCTAssertTrue(manager.settings.engineCompareSplitMode)
+        XCTAssertNotNil(manager.compareBlinkTab.blinkWebView)
+        XCTAssertNotNil(manager.compareWebKitTab.wkWebView)
+
+        manager.navigate(input: "https://example.com")
+        XCTAssertEqual(manager.compareBlinkTab.url?.absoluteString, "https://example.com")
+        XCTAssertEqual(manager.compareWebKitTab.url?.absoluteString, "https://example.com")
+
+        manager.setEngineCompareSplitMode(false)
+        XCTAssertFalse(manager.settings.engineCompareSplitMode)
+        XCTAssertNil(manager.compareCompanionTab)
+    }
 }
