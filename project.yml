@@ -137,6 +137,69 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/OpenSurfEmbed.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/OpenSurfEmbed"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  RunUntilBrowser:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: RunUntilBrowserApp
+      - path: EmbedApp/OnDeviceDevToolsView.swift
+      - path: EmbedApp/Resources/Assets.xcassets
+      - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/resources/chromium_webkit.pak
+        buildPhase: resources
+      - path: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/resources/icudtl.dat
+        buildPhase: resources
+    dependencies:
+      - framework: /Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/ChromiumWebKit.xcframework
+        embed: true
+    settings:
+      base:
+        INFOPLIST_FILE: RunUntilBrowserApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: RunUntilBrowserApp/RunUntilBrowser.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.rununtil.browser
+        PRODUCT_NAME: RunUntilBrowser
+        PRODUCT_MODULE_NAME: RunUntilBrowser
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "/Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK"
+    postBuildScripts:
+      - name: Embed BrowserEngineKit Helper Extensions
+        script: |
+          set -euo pipefail
+          EXT_DIR="${TARGET_BUILD_DIR}/${WRAPPER_NAME}/Extensions"
+          mkdir -p "$EXT_DIR"
+          if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
+            SRC_EXT="/Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/appex/simulator"
+          else
+            SRC_EXT="/Volumes/ChromiumBEK/dist/ChromiumWebKit-SDK/appex/device"
+          fi
+          SIGN_ID="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+          for pair in "cwk_content_process.appex:ContentProcessExtension" "cwk_gpu_process.appex:GPUProcessExtension" "cwk_network_process.appex:NetworkProcessExtension"; do
+            ext="${pair%%:*}"
+            suffix="${pair##*:}"
+            rm -rf "$EXT_DIR/$ext"
+            cp -R "$SRC_EXT/$ext" "$EXT_DIR/$ext"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${PRODUCT_BUNDLE_IDENTIFIER}.${suffix}" "$EXT_DIR/$ext/Info.plist"
+            /usr/bin/codesign --force --sign "$SIGN_ID" --timestamp=none "$EXT_DIR/$ext"
+          done
+
+  RunUntilBrowserTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests/RunUntilBrowserTests
+    dependencies:
+      - target: RunUntilBrowser
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/RunUntilBrowser.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RunUntilBrowser"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
 schemes:
   OpenSurf:
     build:
@@ -176,3 +239,17 @@ schemes:
       config: Debug
       targets:
         - name: OpenSurfUITests
+
+  RunUntilBrowser:
+    build:
+      targets:
+        RunUntilBrowser: all
+        RunUntilBrowserTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: RunUntilBrowserTests
+    archive:
+      config: Release

@@ -1,0 +1,627 @@
+import Foundation
+import SwiftUI
+import UIKit
+import ChromiumWebKit
+
+// MARK: - Search Engines (EU & Privacy-First Choices)
+public enum EUSearchEngine: String, CaseIterable, Identifiable, Codable {
+    case duckduckgo
+    case ecosia
+    case qwant
+    case startpage
+    case google
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .duckduckgo: return "DuckDuckGo"
+        case .ecosia: return "Ecosia (EU)"
+        case .qwant: return "Qwant (EU)"
+        case .startpage: return "Startpage (EU)"
+        case .google: return "Google"
+        }
+    }
+
+    public func searchURL(for query: String) -> URL? {
+        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        switch self {
+        case .duckduckgo: return URL(string: "https://duckduckgo.com/?q=\(q)")
+        case .ecosia: return URL(string: "https://www.ecosia.org/search?q=\(q)")
+        case .qwant: return URL(string: "https://www.qwant.com/?q=\(q)")
+        case .startpage: return URL(string: "https://www.startpage.com/sp/search?query=\(q)")
+        case .google: return URL(string: "https://www.google.com/search?q=\(q)")
+        }
+    }
+}
+
+// MARK: - Omnibox URL / Search Resolver
+public enum OmniboxResolver {
+    public static func resolve(_ raw: String, engine: EUSearchEngine, httpsFirst: Bool) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Explicit scheme (http, https, about, chrome, file)
+        if let range = trimmed.range(of: "://") {
+            let scheme = trimmed[..<range.lowerBound].lowercased()
+            if ["http", "https", "about", "chrome", "file"].contains(scheme) {
+                if httpsFirst && scheme == "http" && !trimmed.contains("127.0.0.1") && !trimmed.contains("localhost") {
+                    let upgraded = "https://" + trimmed[range.upperBound...]
+                    if let u = URL(string: upgraded) { return u }
+                }
+                return URL(string: trimmed)
+            }
+        }
+
+        // Looks like a host/domain (no spaces, contains a dot or is localhost)
+        let hasWhitespace = trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+        if !hasWhitespace && (trimmed.contains(".") || trimmed.hasPrefix("localhost")) {
+            let prefix = (trimmed.hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1")) ? "http://" : (httpsFirst ? "https://" : "http://")
+            if let u = URL(string: prefix + trimmed), u.host != nil {
+                return u
+            }
+        }
+
+        // Otherwise route cleanly to chosen EU search engine
+        return engine.searchURL(for: trimmed)
+    }
+}
+
+// MARK: - Local-Only Bookmarks & History Models
+public struct BrowserBookmark: Identifiable, Codable, Hashable {
+    public let id: UUID
+    public var title: String
+    public var urlString: String
+    public var tag: String
+
+    public init(id: UUID = UUID(), title: String, urlString: String, tag: String = "WEB") {
+        self.id = id
+        self.title = title
+        self.urlString = urlString
+        self.tag = tag
+    }
+
+    public static let defaults: [BrowserBookmark] = [
+        BrowserBookmark(title: "Wikipedia", urlString: "https://en.wikipedia.org/wiki/Main_Page", tag: "REF"),
+        BrowserBookmark(title: "MDN Web Docs", urlString: "https://developer.mozilla.org/", tag: "DEV"),
+        BrowserBookmark(title: "Web Platform Tests", urlString: "https://wpt.fyi/", tag: "WPT"),
+        BrowserBookmark(title: "Speedometer 3.1", urlString: "https://browserbench.org/Speedometer3.1/", tag: "PERF"),
+        BrowserBookmark(title: "ORF.at (Austria)", urlString: "https://orf.at/", tag: "EU"),
+        BrowserBookmark(title: "Hacker News", urlString: "https://news.ycombinator.com/", tag: "TECH"),
+    ]
+}
+
+public struct HistoryEntry: Identifiable, Codable, Hashable {
+    public let id: UUID
+    public var title: String
+    public var urlString: String
+    public var visitedAt: Date
+
+    public init(id: UUID = UUID(), title: String, urlString: String, visitedAt: Date = Date()) {
+        self.id = id
+        self.title = title
+        self.urlString = urlString
+        self.visitedAt = visitedAt
+    }
+}
+
+public struct BrowserSettings: Codable, Equatable {
+    public var searchEngine: EUSearchEngine = .duckduckgo
+    public var blockThirdPartyCookies: Bool = true
+    public var httpsFirst: Bool = true
+    public var developerToolsOptIn: Bool = false
+    public var extensionsOptIn: Bool = false
+}
+
+public struct UserInstalledExtension: Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    public let version: String
+    public let subtitle: String
+    public let directoryURL: URL
+    public let hasPopup: Bool
+}
+
+// MARK: - Per-Tab Blink CWKWebView Delegate Proxy
+private final class TabNavDelegateProxy: NSObject, CWKNavigationDelegate, CWKUIDelegate {
+    weak var tab: BrowserTab?
+
+    func webView(_ webView: CWKWebView, didStartProvisionalNavigation navigation: CWKNavigation!) {
+        Task { @MainActor [weak self] in
+            self?.tab?.handleStart(url: webView.url)
+        }
+    }
+
+    func webView(_ webView: CWKWebView, didCommit navigation: CWKNavigation!) {
+        Task { @MainActor [weak self] in
+            self?.tab?.handleCommit(url: webView.url)
+        }
+    }
+
+    func webView(_ webView: CWKWebView, didFinish navigation: CWKNavigation!) {
+        Task { @MainActor [weak self] in
+            self?.tab?.handleFinish(url: webView.url, title: webView.title)
+        }
+    }
+
+    func webView(_ webView: CWKWebView, didFail navigation: CWKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in
+            self?.tab?.handleFail(error: error)
+        }
+    }
+
+    func webView(_ webView: CWKWebView, didFailProvisionalNavigation navigation: CWKNavigation!, withError error: Error) {
+        Task { @MainActor [weak self] in
+            self?.tab?.handleFail(error: error)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: CWKWebView) {
+        Task { @MainActor [weak self] in
+            self?.tab?.handleProcessTerminated()
+        }
+    }
+
+    func webView(
+        _ webView: CWKWebView,
+        createWebViewWith configuration: CWKWebViewConfiguration,
+        for navigationAction: CWKNavigationAction,
+        windowFeatures: CWKWindowFeatures
+    ) -> CWKWebView? {
+        if let url = navigationAction.request.url {
+            Task { @MainActor [weak self] in
+                self?.tab?.onOpenInNewTab?(url)
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Individual Browser Tab (Normal or Isolated Private CWKWebView)
+@MainActor
+public final class BrowserTab: ObservableObject, Identifiable {
+    public let id: UUID
+    public let isPrivate: Bool
+
+    @Published public var url: URL?
+    @Published public var title: String = "Start Page"
+    @Published public var isLoading: Bool = false
+    @Published public var estimatedProgress: Double = 0
+    @Published public var canGoBack: Bool = false
+    @Published public var canGoForward: Bool = false
+    @Published public var isDesktopMode: Bool = false
+    @Published public var lastError: String?
+    @Published public var crashNotice: String?
+
+    public let webView: CWKWebView
+    private let delegateProxy = TabNavDelegateProxy()
+    private var refreshControl: UIRefreshControl?
+    private var progressObs: NSKeyValueObservation?
+    public var onVisited: ((URL, String) -> Void)?
+    public var onOpenInNewTab: ((URL) -> Void)?
+
+    public init(
+        id: UUID = UUID(),
+        isPrivate: Bool = false,
+        settings: BrowserSettings,
+        extensionDirectories: [URL] = []
+    ) {
+        self.id = id
+        self.isPrivate = isPrivate
+
+        let cfg = CWKWebViewConfiguration()
+        cfg.websiteDataStore = isPrivate ? CWKWebsiteDataStore.nonPersistent() : CWKWebsiteDataStore.default()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.upgradeKnownHostsToHTTPS = settings.httpsFirst
+        cfg.defaultWebpagePreferences.preferredContentMode = .recommended
+        cfg.defaultWebpagePreferences.globalPrivacyControlEnabled = true
+
+        if settings.extensionsOptIn && !extensionDirectories.isEmpty {
+            let extCtrl = CWKWebExtensionController()
+            for dir in extensionDirectories {
+                if let ext = try? CWKWebExtension(resourceBaseURL: dir) {
+                    _ = try? extCtrl.loadExtension(ext)
+                }
+            }
+            cfg.webExtensionController = extCtrl
+        }
+
+        let wv = CWKWebView(frame: .zero, configuration: cfg)
+        wv.allowsBackForwardNavigationGestures = true
+        wv.isFindInteractionEnabled = true
+        let darkBg = UIColor(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1.0)
+        wv.backgroundColor = darkBg
+        wv.scrollView?.backgroundColor = darkBg
+        wv.scrollView?.bounces = true
+        wv.scrollView?.alwaysBounceVertical = true
+        self.webView = wv
+
+        delegateProxy.tab = self
+        wv.navigationDelegate = delegateProxy
+        wv.uiDelegate = delegateProxy
+
+        // Attach native RunUntil amber UIRefreshControl
+        let rc = UIRefreshControl()
+        rc.tintColor = isPrivate
+            ? UIColor(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0, alpha: 1.0)
+            : UIColor(red: 1.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0, alpha: 1.0)
+        rc.addAction(UIAction { [weak self] _ in
+            self?.reload()
+        }, for: .valueChanged)
+        wv.scrollView?.refreshControl = rc
+        self.refreshControl = rc
+
+        // Observe estimatedProgress via KVO
+        self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor [weak self] in
+                self?.estimatedProgress = wv.estimatedProgress
+            }
+        }
+
+        // Apply privacy ContentRuleList (3P cookie blocking by default + HTTPS-First)
+        if settings.blockThirdPartyCookies {
+            let ucc = cfg.userContentController
+            Task { @MainActor in
+                let rulesJSON = """
+                [{"trigger":{"url-filter":".*","load-type":["third-party"]},"action":{"type":"block-cookies"}}]
+                """
+                CWKContentRuleListStore.default().compileContentRuleList(
+                    forIdentifier: "com.rununtil.browser.privacy.3pcookies.v1",
+                    encodedContentRuleList: rulesJSON
+                ) { list, _ in
+                    if let list { ucc.add(list) }
+                }
+            }
+        }
+    }
+
+    public func load(_ targetURL: URL) {
+        lastError = nil
+        crashNotice = nil
+        url = targetURL
+        _ = webView.load(URLRequest(url: targetURL))
+    }
+
+    public func reload() {
+        lastError = nil
+        _ = webView.reload()
+    }
+
+    public func stopLoading() {
+        webView.stopLoading()
+        isLoading = false
+        refreshControl?.endRefreshing()
+    }
+
+    public func goBack() { _ = webView.goBack() }
+    public func goForward() { _ = webView.goForward() }
+
+    public func toggleDesktopMode() {
+        isDesktopMode.toggle()
+        webView.configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
+        if isDesktopMode {
+            webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/162.0.0.0 Safari/537.36"
+        } else {
+            webView.customUserAgent = nil
+        }
+        if url != nil { reload() }
+    }
+
+    public func presentFindInPage() {
+        webView.findInteraction?.presentFindNavigator(showingReplace: false)
+    }
+
+    fileprivate func handleStart(url newURL: URL?) {
+        isLoading = true
+        lastError = nil
+        if let newURL { self.url = newURL }
+    }
+
+    fileprivate func handleCommit(url newURL: URL?) {
+        if let newURL { self.url = newURL }
+        canGoBack = webView.canGoBack
+        canGoForward = webView.canGoForward
+    }
+
+    fileprivate func handleFinish(url newURL: URL?, title newTitle: String?) {
+        isLoading = false
+        estimatedProgress = 1.0
+        refreshControl?.endRefreshing()
+        let resolvedURL = newURL ?? webView.url
+        self.url = resolvedURL
+        let resolvedTitle = (newTitle?.isEmpty == false) ? newTitle! : (resolvedURL?.host ?? "Start Page")
+        self.title = resolvedTitle
+        canGoBack = webView.canGoBack
+        canGoForward = webView.canGoForward
+        if !isPrivate, let resolvedURL {
+            onVisited?(resolvedURL, resolvedTitle)
+        }
+    }
+
+    fileprivate func handleFail(error: Error) {
+        isLoading = false
+        refreshControl?.endRefreshing()
+        let nsErr = error as NSError
+        if nsErr.code == NSURLErrorCancelled { return }
+        lastError = error.localizedDescription
+    }
+
+    fileprivate func handleProcessTerminated() {
+        isLoading = false
+        refreshControl?.endRefreshing()
+        crashNotice = "WebContent process restarted cleanly — tap Reload to resume."
+    }
+}
+
+// MARK: - Top-Level Browser Manager
+@MainActor
+public final class BrowserManager: ObservableObject {
+    private static let bookmarksKey = "com.rununtil.browser.bookmarks.v1"
+    private static let historyKey = "com.rununtil.browser.history.v1"
+    private static let settingsKey = "com.rununtil.browser.settings.v1"
+
+    @Published public var tabs: [BrowserTab] = []
+    @Published public var activeTabID: UUID
+    @Published public var bookmarks: [BrowserBookmark]
+    @Published public var history: [HistoryEntry]
+    @Published public var settings: BrowserSettings {
+        didSet { persistSettings() }
+    }
+    @Published public var installedExtensions: [UserInstalledExtension] = []
+    @Published public var enabledExtensionIDs: Set<String> = []
+    @Published public var statusToast: String?
+    @Published public var isInstallingExtension: Bool = false
+
+    public var activeTab: BrowserTab {
+        tabs.first(where: { $0.id == activeTabID }) ?? tabs[0]
+    }
+
+    private static var userExtensionsDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("RunUntilExtensions", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public init() {
+        let loadedSettings: BrowserSettings = {
+            if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
+               let s = try? JSONDecoder().decode(BrowserSettings.self, from: data) {
+                return s
+            }
+            return BrowserSettings()
+        }()
+        self.settings = loadedSettings
+
+        if let data = UserDefaults.standard.data(forKey: Self.bookmarksKey),
+           let bm = try? JSONDecoder().decode([BrowserBookmark].self, from: data),
+           !bm.isEmpty {
+            self.bookmarks = bm
+        } else {
+            self.bookmarks = BrowserBookmark.defaults
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+           let hist = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            self.history = hist
+        } else {
+            self.history = []
+        }
+
+        self.installedExtensions = Self.discoverUserExtensions()
+        let first = BrowserTab(isPrivate: false, settings: loadedSettings)
+        self.tabs = [first]
+        self.activeTabID = first.id
+        wireTabCallbacks(first)
+    }
+
+    private func wireTabCallbacks(_ tab: BrowserTab) {
+        tab.onVisited = { [weak self] url, title in
+            self?.recordHistory(url: url, title: title)
+        }
+        tab.onOpenInNewTab = { [weak self] url in
+            self?.newTab(url: url, isPrivate: tab.isPrivate)
+        }
+    }
+
+    private var activeExtensionDirectories: [URL] {
+        guard settings.extensionsOptIn else { return [] }
+        return installedExtensions
+            .filter { enabledExtensionIDs.contains($0.id) }
+            .map(\.directoryURL)
+    }
+
+    @discardableResult
+    public func newTab(url: URL? = nil, isPrivate: Bool = false) -> BrowserTab {
+        let tab = BrowserTab(
+            isPrivate: isPrivate,
+            settings: settings,
+            extensionDirectories: activeExtensionDirectories
+        )
+        wireTabCallbacks(tab)
+        tabs.append(tab)
+        activeTabID = tab.id
+        if let url {
+            tab.load(url)
+        }
+        return tab
+    }
+
+    public func closeTab(_ tab: BrowserTab) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        tabs.remove(at: idx)
+        if tabs.isEmpty {
+            _ = newTab(isPrivate: false)
+        } else if activeTabID == tab.id {
+            let nextIdx = min(idx, tabs.count - 1)
+            activeTabID = tabs[nextIdx].id
+        }
+    }
+
+    public func navigate(input: String) {
+        guard let url = OmniboxResolver.resolve(
+            input,
+            engine: settings.searchEngine,
+            httpsFirst: settings.httpsFirst
+        ) else { return }
+        activeTab.load(url)
+    }
+
+    /// Handles external `http://` and `https://` links when invoked as iOS Default Browser.
+    public func openExternalURL(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return
+        }
+        if activeTab.url == nil && !activeTab.isPrivate {
+            activeTab.load(url)
+        } else {
+            _ = newTab(url: url, isPrivate: false)
+        }
+    }
+
+    public func isBookmarked(_ url: URL?) -> Bool {
+        guard let s = url?.absoluteString else { return false }
+        return bookmarks.contains(where: { $0.urlString == s })
+    }
+
+    public func toggleCurrentBookmark() {
+        guard let url = activeTab.url else { return }
+        let s = url.absoluteString
+        if let idx = bookmarks.firstIndex(where: { $0.urlString == s }) {
+            bookmarks.remove(at: idx)
+            showToast("Removed bookmark")
+        } else {
+            let title = activeTab.title.isEmpty ? (url.host ?? s) : activeTab.title
+            bookmarks.insert(BrowserBookmark(title: title, urlString: s, tag: "SAVED"), at: 0)
+            showToast("Saved bookmark")
+        }
+        persistBookmarks()
+    }
+
+    public func removeBookmark(_ bm: BrowserBookmark) {
+        bookmarks.removeAll { $0.id == bm.id }
+        persistBookmarks()
+    }
+
+    private func recordHistory(url: URL, title: String) {
+        let s = url.absoluteString
+        guard s.hasPrefix("http://") || s.hasPrefix("https://") else { return }
+        history.removeAll { $0.urlString == s }
+        history.insert(HistoryEntry(title: title, urlString: s, visitedAt: Date()), at: 0)
+        if history.count > 200 { history = Array(history.prefix(200)) }
+        persistHistory()
+    }
+
+    public func clearHistory() {
+        history.removeAll()
+        persistHistory()
+    }
+
+    public func clearAllWebsiteData() {
+        clearHistory()
+        let allTypes = CWKWebsiteDataStore.allWebsiteDataTypes()
+        CWKWebsiteDataStore.default().removeData(ofTypes: allTypes, modifiedSince: .distantPast) { [weak self] in
+            Task { @MainActor in
+                self?.showToast("Cleared cookies, caches & history")
+            }
+        }
+    }
+
+    public func setDeveloperToolsOptIn(_ enabled: Bool) {
+        settings.developerToolsOptIn = enabled
+        if enabled {
+            CWKRuntime.startRemoteDebugging(onPort: 9222)
+            showToast("Opt-in CDP listening on 127.0.0.1:9222")
+        } else {
+            CWKRuntime.stopRemoteDebugging()
+            showToast("Remote debugging stopped")
+        }
+    }
+
+    public func installExtensionArchive(from rawURL: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else {
+            showToast("Invalid .crx / .zip URL")
+            return
+        }
+        isInstallingExtension = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isInstallingExtension = false }
+            do {
+                let localFile: URL
+                if url.isFileURL {
+                    localFile = url
+                } else {
+                    let (tmp, _) = try await URLSession.shared.download(from: url)
+                    let dst = FileManager.default.temporaryDirectory
+                        .appendingPathComponent(url.lastPathComponent.isEmpty ? "ext.crx" : url.lastPathComponent)
+                    try? FileManager.default.removeItem(at: dst)
+                    try FileManager.default.moveItem(at: tmp, to: dst)
+                    localFile = dst
+                }
+                let ext = try CWKWebExtension.installExtension(
+                    fromArchiveURL: localFile,
+                    intoDirectory: Self.userExtensionsDir
+                )
+                self.installedExtensions = Self.discoverUserExtensions()
+                self.enabledExtensionIDs.insert(ext.resourceBaseURL.lastPathComponent)
+                self.settings.extensionsOptIn = true
+                self.showToast("Installed \(ext.displayName) v\(ext.version)")
+            } catch {
+                self.showToast("Install failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func discoverUserExtensions() -> [UserInstalledExtension] {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: userExtensionsDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        var out: [UserInstalledExtension] = []
+        for url in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            if let ext = try? CWKWebExtension(resourceBaseURL: url) {
+                out.append(UserInstalledExtension(
+                    id: url.lastPathComponent,
+                    name: ext.displayName,
+                    version: ext.version,
+                    subtitle: "MV\(Int(ext.manifestVersion)) · \(ext.declarativeNetRequestRuleCount) DNR rules",
+                    directoryURL: url,
+                    hasPopup: ext.hasPopup
+                ))
+            }
+        }
+        return out
+    }
+
+    public func showToast(_ message: String) {
+        statusToast = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            if self?.statusToast == message {
+                self?.statusToast = nil
+            }
+        }
+    }
+
+    private func persistBookmarks() {
+        if let data = try? JSONEncoder().encode(bookmarks) {
+            UserDefaults.standard.set(data, forKey: Self.bookmarksKey)
+        }
+    }
+
+    private func persistHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    private func persistSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        }
+    }
+}

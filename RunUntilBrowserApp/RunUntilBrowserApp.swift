@@ -1,0 +1,835 @@
+import SwiftUI
+import UIKit
+import ChromiumWebKit
+
+// MARK: - RunUntil Browser Theme Tokens
+private enum BrowserTheme {
+    static let bg = Color(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0)
+    static let surface = Color(red: 0x18 / 255.0, green: 0x18 / 255.0, blue: 0x1A / 255.0)
+    static let card = Color(red: 0x1E / 255.0, green: 0x1E / 255.0, blue: 0x22 / 255.0)
+    static let border = Color(red: 0x2B / 255.0, green: 0x2B / 255.0, blue: 0x33 / 255.0)
+    static let amber = Color(red: 0xFF / 255.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0)
+    static let green = Color(red: 0x4A / 255.0, green: 0xDE / 255.0, blue: 0x80 / 255.0)
+    static let purple = Color(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0)
+    static let red = Color(red: 0xF8 / 255.0, green: 0x71 / 255.0, blue: 0x71 / 255.0)
+    static let text = Color(red: 0xF3 / 255.0, green: 0xF4 / 255.0, blue: 0xF6 / 255.0)
+    static let dim = Color(red: 0x9C / 255.0, green: 0xA3 / 255.0, blue: 0xAF / 255.0)
+}
+
+private struct BlinkWebViewContainer: UIViewRepresentable {
+    let webView: CWKWebView
+    func makeUIView(context: Context) -> CWKWebView { webView }
+    func updateUIView(_ uiView: CWKWebView, context: Context) {}
+}
+
+private struct ShareSheetView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Main Browser Shell
+public struct RunUntilBrowserRootView: View {
+    @StateObject private var manager = BrowserManager()
+    @State private var omniboxText: String = ""
+    @FocusState private var omniboxFocused: Bool
+
+    @State private var showTabsSheet: Bool = false
+    @State private var showLibrarySheet: Bool = false
+    @State private var showSettingsSheet: Bool = false
+    @State private var showDevToolsSheet: Bool = false
+    @State private var shareURL: URL? = nil
+    @State private var didApplyLaunchArgs: Bool = false
+
+    private var activeTab: BrowserTab { manager.activeTab }
+    private var accent: Color { activeTab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
+
+    public init() {}
+
+    public var body: some View {
+        ActiveTabObservedView(
+            manager: manager,
+            tab: activeTab,
+            omniboxText: $omniboxText,
+            omniboxFocused: $omniboxFocused,
+            showTabsSheet: $showTabsSheet,
+            showLibrarySheet: $showLibrarySheet,
+            showSettingsSheet: $showSettingsSheet,
+            showDevToolsSheet: $showDevToolsSheet,
+            shareURL: $shareURL
+        )
+        .preferredColorScheme(.dark)
+        .onOpenURL { incomingURL in
+            manager.openExternalURL(incomingURL)
+            omniboxText = incomingURL.absoluteString
+        }
+        .onAppear {
+            guard !didApplyLaunchArgs else { return }
+            didApplyLaunchArgs = true
+            for arg in ProcessInfo.processInfo.arguments {
+                if arg.hasPrefix("--auto-url=") {
+                    let raw = String(arg.dropFirst("--auto-url=".count))
+                    omniboxText = raw
+                    manager.navigate(input: raw)
+                } else if arg == "--open-tabs" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showTabsSheet = true }
+                } else if arg == "--open-settings" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showSettingsSheet = true }
+                }
+            }
+        }
+        .sheet(isPresented: $showTabsSheet) {
+            TabsSwitcherSheet(manager: manager) {
+                showTabsSheet = false
+                omniboxText = manager.activeTab.url?.absoluteString ?? ""
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showLibrarySheet) {
+            LibrarySheet(manager: manager) { chosenURL in
+                showLibrarySheet = false
+                omniboxText = chosenURL.absoluteString
+                manager.activeTab.load(chosenURL)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            BrowserSettingsSheet(
+                manager: manager,
+                onOpenDevTools: {
+                    showSettingsSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        showDevToolsSheet = true
+                    }
+                },
+                onClose: { showSettingsSheet = false }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showDevToolsSheet) {
+            OnDeviceDevToolsSheet {
+                showDevToolsSheet = false
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: Binding(
+            get: { shareURL != nil },
+            set: { if !$0 { shareURL = nil } }
+        )) {
+            if let shareURL {
+                ShareSheetView(items: [shareURL])
+                    .presentationDetents([.medium, .large])
+            }
+        }
+    }
+}
+
+// Observes the active tab's @Published properties cleanly
+private struct ActiveTabObservedView: View {
+    @ObservedObject var manager: BrowserManager
+    @ObservedObject var tab: BrowserTab
+    @Binding var omniboxText: String
+    var omniboxFocused: FocusState<Bool>.Binding
+    @Binding var showTabsSheet: Bool
+    @Binding var showLibrarySheet: Bool
+    @Binding var showSettingsSheet: Bool
+    @Binding var showDevToolsSheet: Bool
+    @Binding var shareURL: URL?
+
+    private var accent: Color { tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            BrowserTheme.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // Top Omnibox Chrome
+                HStack(spacing: 8) {
+                    if tab.isPrivate {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(BrowserTheme.purple)
+                    } else if tab.url?.scheme == "https" {
+                        Image(systemName: "lock.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BrowserTheme.green)
+                    } else {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(BrowserTheme.amber)
+                    }
+
+                    TextField("Search \(manager.settings.searchEngine.displayName) or enter URL", text: $omniboxText)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.text)
+                        .tint(accent)
+                        .focused(omniboxFocused)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .keyboardType(.webSearch)
+                        .submitLabel(.go)
+                        .onSubmit {
+                            omniboxFocused.wrappedValue = false
+                            manager.navigate(input: omniboxText)
+                        }
+
+                    if !omniboxText.isEmpty && omniboxFocused.wrappedValue {
+                        Button {
+                            omniboxText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(BrowserTheme.dim)
+                        }
+                    } else if tab.url != nil {
+                        Button {
+                            if tab.isLoading { tab.stopLoading() } else { tab.reload() }
+                        } label: {
+                            Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(accent)
+                        }
+                        .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(tab.isPrivate ? BrowserTheme.purple.opacity(0.14) : BrowserTheme.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(omniboxFocused.wrappedValue ? accent : BrowserTheme.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .padding(.bottom, 7)
+                .background(BrowserTheme.surface)
+
+                // Slim progress bar
+                if tab.isLoading {
+                    ProgressView(value: max(0.08, min(tab.estimatedProgress, 1.0)))
+                        .progressViewStyle(.linear)
+                        .tint(accent)
+                        .frame(height: 2)
+                } else {
+                    Rectangle().fill(BrowserTheme.border).frame(height: 1)
+                }
+
+                // Process-isolated crash banner if WebContent ever terminates
+                if let notice = tab.crashNotice {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
+                            .foregroundStyle(BrowserTheme.amber)
+                        Text(notice)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.text)
+                        Spacer()
+                        Button("Reload") { tab.reload() }
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.amber)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(BrowserTheme.card)
+                }
+
+                // Main Content Viewport or Start Page
+                if tab.url != nil {
+                    BlinkWebViewContainer(webView: tab.webView)
+                        .id(tab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    startPage
+                }
+
+                // Bottom Browser Navigation Bar
+                Rectangle().fill(BrowserTheme.border).frame(height: 1)
+                HStack(spacing: 0) {
+                    navButton("chevron.backward", enabled: tab.canGoBack) { tab.goBack() }
+                    navButton("chevron.forward", enabled: tab.canGoForward) { tab.goForward() }
+
+                    // Share
+                    navButton("square.and.arrow.up", enabled: tab.url != nil) {
+                        if let u = tab.url { shareURL = u }
+                    }
+
+                    // Bookmarks & History
+                    navButton("book", enabled: true) {
+                        showLibrarySheet = true
+                    }
+
+                    // Tab Switcher Pill
+                    Button {
+                        showTabsSheet = true
+                    } label: {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(accent, lineWidth: 1.5)
+                                .frame(width: 24, height: 24)
+                            Text("\(manager.tabs.count)")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(accent)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                    }
+                    .accessibilityLabel("Tabs (\(manager.tabs.count))")
+
+                    // Overflow Menu
+                    Menu {
+                        if tab.url != nil {
+                            Button {
+                                manager.toggleCurrentBookmark()
+                            } label: {
+                                Label(
+                                    manager.isBookmarked(tab.url) ? "Remove Bookmark" : "Add Bookmark",
+                                    systemImage: manager.isBookmarked(tab.url) ? "star.slash" : "star"
+                                )
+                            }
+                            Button {
+                                tab.presentFindInPage()
+                            } label: {
+                                Label("Find in Page", systemImage: "magnifyingglass")
+                            }
+                            Button {
+                                tab.toggleDesktopMode()
+                            } label: {
+                                Label(
+                                    tab.isDesktopMode ? "Request Mobile Site" : "Request Desktop Site",
+                                    systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer"
+                                )
+                            }
+                            Divider()
+                        }
+                        Button {
+                            _ = manager.newTab(isPrivate: false)
+                            omniboxText = ""
+                        } label: {
+                            Label("New Tab", systemImage: "plus.square")
+                        }
+                        Button {
+                            _ = manager.newTab(isPrivate: true)
+                            omniboxText = ""
+                        } label: {
+                            Label("New Private Tab", systemImage: "eye.slash")
+                        }
+                        Divider()
+                        if manager.settings.developerToolsOptIn {
+                            Button {
+                                showDevToolsSheet = true
+                            } label: {
+                                Label("On-Device DevTools (CDP)", systemImage: "terminal")
+                            }
+                        }
+                        Button {
+                            showSettingsSheet = true
+                        } label: {
+                            Label("Settings & Privacy", systemImage: "gearshape")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(BrowserTheme.text)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .accessibilityLabel("Browser Menu")
+                }
+                .padding(.vertical, 6)
+                .background(BrowserTheme.surface)
+            }
+
+            // Ephemeral toast
+            if let toast = manager.statusToast {
+                Text(toast)
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.bg)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(accent)
+                    .clipShape(Capsule())
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+                    .padding(.bottom, 64)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .onChange(of: tab.url) { _, newURL in
+            if !omniboxFocused.wrappedValue {
+                omniboxText = newURL?.absoluteString ?? ""
+            }
+        }
+        .onChange(of: manager.activeTabID) { _, _ in
+            omniboxText = manager.activeTab.url?.absoluteString ?? ""
+        }
+    }
+
+    private func navButton(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(enabled ? BrowserTheme.text : BrowserTheme.dim.opacity(0.32))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+        }
+        .disabled(!enabled)
+    }
+
+    private var startPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Hero Engine Card
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(tab.isPrivate ? "PRIVATE BROWSING" : "RUNUNTIL // BROWSER")
+                            .font(.system(.title3, design: .monospaced).weight(.bold))
+                            .foregroundStyle(tab.isPrivate ? BrowserTheme.purple : BrowserTheme.text)
+                        Spacer()
+                        Text(tab.isPrivate ? "ISOLATED" : "EU BLINK")
+                            .font(.system(size: 10, weight: .black, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.bg)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    Text(
+                        tab.isPrivate
+                            ? "Non-persistent website data store. Cookies, cache, and history in this tab are discarded when closed."
+                            : "Independent 4-process Chromium/Blink browser for iOS & iPadOS in the EU. Zero telemetry, 3rd-party cookies blocked by default."
+                    )
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.dim)
+
+                    Divider().overlay(BrowserTheme.border).padding(.vertical, 2)
+
+                    HStack(spacing: 12) {
+                        statPill("ENGINE", "BLINK \(CWKRuntime.chromiumVersion.prefix(3))", accent)
+                        statPill("MODE", CWKRuntime.isJITEnabled ? "4-PROC JIT" : "LOCKDOWN", BrowserTheme.green)
+                        statPill("SEARCH", manager.settings.searchEngine.displayName.uppercased(), BrowserTheme.text)
+                    }
+                }
+                .padding(14)
+                .background(BrowserTheme.card)
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(tab.isPrivate ? BrowserTheme.purple.opacity(0.45) : BrowserTheme.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                // Speed Dial Bookmarks Grid
+                HStack {
+                    Text("BOOKMARKS")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(accent)
+                    Spacer()
+                    Button("Manage") { showLibrarySheet = true }
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.dim)
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    ForEach(manager.bookmarks) { bm in
+                        Button {
+                            if let u = URL(string: bm.urlString) {
+                                omniboxText = bm.urlString
+                                tab.load(u)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(bm.tag)
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(accent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(accent.opacity(0.14))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(BrowserTheme.dim)
+                                }
+                                Text(bm.title)
+                                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                                    .foregroundStyle(BrowserTheme.text)
+                                    .lineLimit(1)
+                                Text(URL(string: bm.urlString)?.host ?? bm.urlString)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(BrowserTheme.dim)
+                                    .lineLimit(1)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(BrowserTheme.card)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(BrowserTheme.border, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+
+                // Recent History shortcuts (only in Normal mode)
+                if !tab.isPrivate && !manager.history.isEmpty {
+                    Text("RECENTLY VISITED")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.dim)
+                        .padding(.top, 4)
+
+                    VStack(spacing: 6) {
+                        ForEach(manager.history.prefix(4)) { item in
+                            Button {
+                                if let u = URL(string: item.urlString) {
+                                    omniboxText = item.urlString
+                                    tab.load(u)
+                                }
+                            } label: {
+                                HStack {
+                                    Image(systemName: "clock")
+                                        .font(.caption)
+                                        .foregroundStyle(BrowserTheme.dim)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.title)
+                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(BrowserTheme.text)
+                                            .lineLimit(1)
+                                        Text(item.urlString)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(BrowserTheme.dim)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(BrowserTheme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    }
+                }
+
+                Text("RunUntil Technologies GmbH · Vienna, EU · ChromiumWebKit")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.dim.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 10)
+            }
+            .padding(14)
+        }
+    }
+
+    private func statPill(_ label: String, _ value: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .foregroundStyle(BrowserTheme.dim)
+            Text(value)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Multi-Tab Switcher Sheet
+private struct TabsSwitcherSheet: View {
+    @ObservedObject var manager: BrowserManager
+    let onDone: () -> Void
+
+    var body: some View {
+        ZStack {
+            BrowserTheme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("TABS (\(manager.tabs.count))")
+                        .font(.system(.headline, design: .monospaced).weight(.bold))
+                        .foregroundStyle(BrowserTheme.amber)
+                    Spacer()
+                    Button {
+                        _ = manager.newTab(isPrivate: true)
+                        onDone()
+                    } label: {
+                        Label("Private", systemImage: "eye.slash")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.purple)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(BrowserTheme.purple.opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    Button {
+                        _ = manager.newTab(isPrivate: false)
+                        onDone()
+                    } label: {
+                        Label("New", systemImage: "plus")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.bg)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(BrowserTheme.amber)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    Button("Done", action: onDone)
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundStyle(BrowserTheme.text)
+                        .padding(.leading, 6)
+                }
+                .padding(14)
+                .background(BrowserTheme.surface)
+
+                Rectangle().fill(BrowserTheme.border).frame(height: 1)
+
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        ForEach(manager.tabs) { tab in
+                            TabCard(
+                                tab: tab,
+                                isActive: tab.id == manager.activeTabID,
+                                onSelect: {
+                                    manager.activeTabID = tab.id
+                                    onDone()
+                                },
+                                onClose: {
+                                    manager.closeTab(tab)
+                                }
+                            )
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+private struct TabCard: View {
+    @ObservedObject var tab: BrowserTab
+    let isActive: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        let accent = tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: tab.isPrivate ? "eye.slash.fill" : "globe")
+                        .font(.caption)
+                        .foregroundStyle(accent)
+                    Text(tab.isPrivate ? "PRIVATE" : "BLINK")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(accent)
+                    Spacer()
+                    Button(action: onClose) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(BrowserTheme.dim)
+                    }
+                }
+                Text(tab.title.isEmpty ? "Start Page" : tab.title)
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(tab.url?.host ?? "Start Page")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.dim)
+                    .lineLimit(1)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+            .background(BrowserTheme.card)
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(isActive ? accent : BrowserTheme.border, lineWidth: isActive ? 2 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+// MARK: - Bookmarks & History Sheet
+private struct LibrarySheet: View {
+    @ObservedObject var manager: BrowserManager
+    let onOpen: (URL) -> Void
+    @State private var segment = 0
+
+    var body: some View {
+        ZStack {
+            BrowserTheme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Picker("", selection: $segment) {
+                        Text("Bookmarks (\(manager.bookmarks.count))").tag(0)
+                        Text("History (\(manager.history.count))").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(14)
+                .background(BrowserTheme.surface)
+
+                Rectangle().fill(BrowserTheme.border).frame(height: 1)
+
+                if segment == 0 {
+                    List {
+                        ForEach(manager.bookmarks) { bm in
+                            Button {
+                                if let u = URL(string: bm.urlString) { onOpen(u) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bm.title)
+                                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                                        .foregroundStyle(BrowserTheme.text)
+                                    Text(bm.urlString)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(BrowserTheme.dim)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .listRowBackground(BrowserTheme.card)
+                        }
+                        .onDelete { offsets in
+                            for idx in offsets {
+                                manager.removeBookmark(manager.bookmarks[idx])
+                            }
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                } else {
+                    VStack(spacing: 0) {
+                        if !manager.history.isEmpty {
+                            HStack {
+                                Spacer()
+                                Button("Clear History") { manager.clearHistory() }
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(BrowserTheme.red)
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 8)
+                            }
+                        }
+                        List {
+                            ForEach(manager.history) { item in
+                                Button {
+                                    if let u = URL(string: item.urlString) { onOpen(u) }
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title)
+                                            .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                                            .foregroundStyle(BrowserTheme.text)
+                                        Text(item.urlString)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(BrowserTheme.dim)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .listRowBackground(BrowserTheme.card)
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Settings, Privacy & Opt-In Developer Tools Sheet
+private struct BrowserSettingsSheet: View {
+    @ObservedObject var manager: BrowserManager
+    let onOpenDevTools: () -> Void
+    let onClose: () -> Void
+    @State private var crxURLText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Search Engine (EU)") {
+                    Picker("Default Search", selection: $manager.settings.searchEngine) {
+                        ForEach(EUSearchEngine.allCases) { eng in
+                            Text(eng.displayName).tag(eng)
+                        }
+                    }
+                    .tint(BrowserTheme.amber)
+                }
+
+                Section("Privacy & Security") {
+                    Toggle("Block Third-Party Cookies", isOn: $manager.settings.blockThirdPartyCookies)
+                        .tint(BrowserTheme.amber)
+                    Toggle("HTTPS-First Upgrades", isOn: $manager.settings.httpsFirst)
+                        .tint(BrowserTheme.amber)
+                    Button(role: .destructive) {
+                        manager.clearAllWebsiteData()
+                    } label: {
+                        Label("Clear All Cookies, Cache & History", systemImage: "trash")
+                    }
+                }
+
+                Section("Developer Tools (Opt-In · Off by Default)") {
+                    Toggle("Chrome DevTools Protocol (127.0.0.1:9222)", isOn: Binding(
+                        get: { manager.settings.developerToolsOptIn },
+                        set: { manager.setDeveloperToolsOptIn($0) }
+                    ))
+                    .tint(BrowserTheme.amber)
+
+                    if manager.settings.developerToolsOptIn {
+                        Button {
+                            onOpenDevTools()
+                        } label: {
+                            Label("Open On-Device Web Inspector", systemImage: "terminal.fill")
+                                .foregroundStyle(BrowserTheme.amber)
+                        }
+                    }
+
+                    Toggle("Manifest V3 Web Extensions (Opt-In)", isOn: $manager.settings.extensionsOptIn)
+                        .tint(BrowserTheme.amber)
+
+                    if manager.settings.extensionsOptIn {
+                        HStack {
+                            TextField("https://.../extension.crx or .zip", text: $crxURLText)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                            Button(manager.isInstallingExtension ? "..." : "Install") {
+                                manager.installExtensionArchive(from: crxURLText)
+                            }
+                            .disabled(crxURLText.trimmingCharacters(in: .whitespaces).isEmpty || manager.isInstallingExtension)
+                        }
+                    }
+                }
+
+                Section("Engine & Compliance") {
+                    LabeledContent("Engine", value: "Chromium / Blink \(CWKRuntime.chromiumVersion)")
+                    LabeledContent("Architecture", value: "4-Process BrowserEngineKit")
+                    LabeledContent("Execution Mode", value: CWKRuntime.isJITEnabled ? "Hardware JIT" : "Lockdown (--jitless)")
+                    LabeledContent("TLS Trust Store", value: "Apple SecTrust (System)")
+                    Link("Vulnerability Disclosure Policy", destination: URL(string: "https://www.januschka.com/opensurf-ios/security.html")!)
+                    Link("Security Advisories (CVEs)", destination: URL(string: "https://www.januschka.com/opensurf-ios/advisories.html")!)
+                    Link("Privacy Policy", destination: URL(string: "https://www.januschka.com/opensurf-ios/privacy.html")!)
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(BrowserTheme.bg)
+            .navigationTitle("RunUntil Browser")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done", action: onClose)
+                        .foregroundStyle(BrowserTheme.amber)
+                        .fontWeight(.bold)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+@main
+struct RunUntilBrowserMainApp: App {
+    var body: some Scene {
+        WindowGroup {
+            RunUntilBrowserRootView()
+        }
+    }
+}
