@@ -72,6 +72,9 @@ public struct RunUntilBrowserRootView: View {
             guard !didApplyLaunchArgs else { return }
             didApplyLaunchArgs = true
             let args = ProcessInfo.processInfo.arguments
+            if args.contains("--enable-cdp") {
+                CWKRuntime.startRemoteDebugging(onPort: 9222)
+            }
             if args.contains("--engine-compare") {
                 manager.setEngineCompareSplitMode(true)
             } else if args.contains("--split-view") {
