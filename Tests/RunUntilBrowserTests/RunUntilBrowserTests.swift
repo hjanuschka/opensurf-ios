@@ -316,4 +316,49 @@ final class RunUntilBrowserTests: XCTestCase {
         XCTAssertTrue(manager.switchTab(offset: 1))
         XCTAssertEqual(manager.activeTabID, tab2.id)
     }
+
+    func testPowerUserZoomPDFAndRecentlyClosedTabs() async throws {
+        let manager = BrowserManager()
+        let tab = manager.activeTab
+        let wv = try XCTUnwrap(tab.blinkWebView)
+
+        // 1. Per-tab zoom clamping & CWKWebView.pageZoom parity
+        tab.setPageZoom(1.35)
+        XCTAssertEqual(tab.pageZoom, 1.35, accuracy: 0.001)
+        XCTAssertEqual(wv.pageZoom, 1.35, accuracy: 0.001)
+        tab.setPageZoom(3.0)
+        XCTAssertEqual(tab.pageZoom, 1.50, accuracy: 0.001)
+        tab.setPageZoom(0.2)
+        XCTAssertEqual(tab.pageZoom, 0.75, accuracy: 0.001)
+        tab.setPageZoom(1.0)
+
+        // 2. Vector PDF export via CWKWebView.createPDF -> Documents/Downloads
+        tab.url = URL(string: "https://example.com/pdf-test")
+        _ = wv.loadHTMLString("<!doctype html><html><body><h1>RunUntil PDF Test</h1></body></html>", baseURL: tab.url)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        let pdfURL: URL? = await withCheckedContinuation { cont in
+            tab.savePageAsPDF { cont.resume(returning: $0) }
+        }
+        let savedPDF = try XCTUnwrap(pdfURL)
+        let pdfData = try Data(contentsOf: savedPDF)
+        XCTAssertTrue(String(data: pdfData.prefix(5), encoding: .ascii) == "%PDF-", "Expected valid %PDF- header")
+        try? FileManager.default.removeItem(at: savedPDF)
+
+        // 3. Recently Closed Tabs records Normal tabs and strictly excludes Private tabs
+        let normal = manager.newTab(isPrivate: false)
+        normal.url = URL(string: "https://orf.at/")
+        normal.title = "ORF.at"
+        let priv = manager.newTab(isPrivate: true)
+        priv.url = URL(string: "https://secret.example/")
+        priv.title = "Secret"
+
+        manager.closeTab(priv)
+        XCTAssertFalse(manager.recentlyClosedTabs.contains(where: { $0.urlString.contains("secret.example") }))
+
+        manager.closeTab(normal)
+        XCTAssertEqual(manager.recentlyClosedTabs.first?.urlString, "https://orf.at/")
+        let reopened = try XCTUnwrap(manager.reopenLastClosedTab())
+        XCTAssertEqual(reopened.url?.absoluteString, "https://orf.at/")
+        XCTAssertFalse(reopened.isPrivate)
+    }
 }

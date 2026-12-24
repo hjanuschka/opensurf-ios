@@ -450,6 +450,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var isDesktopMode: Bool = false
     @Published public var isReaderMode: Bool = false
     @Published public var isDarkWebMode: Bool = false
+    @Published public var pageZoom: CGFloat = 1.0
     @Published public var themeColor: PageThemeColor? = nil
     @Published public var isChromeCollapsed: Bool = false
     @Published public var contextMenuTarget: WebContextMenuTarget? = nil
@@ -741,6 +742,64 @@ public final class BrowserTab: ObservableObject, Identifiable {
         }
         blinkWebView?.evaluateJavaScript(js, completionHandler: nil)
         wkWebView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    public func setPageZoom(_ newZoom: CGFloat) {
+        let clamped = (min(max(newZoom, 0.75), 1.50) * 100).rounded() / 100
+        pageZoom = clamped
+        blinkWebView?.pageZoom = clamped
+        wkWebView?.pageZoom = clamped
+    }
+
+    public func stepPageZoom(by delta: CGFloat) {
+        setPageZoom(pageZoom + delta)
+    }
+
+    /// Exports the current webpage as a vector PDF into Documents/Downloads using CWKWebView / WKWebView createPDF.
+    public func savePageAsPDF(completion: ((URL?) -> Void)? = nil) {
+        let host = (url?.host ?? "page").replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+        let writePDF: (Data?) -> Void = { [weak self] data in
+            Task { @MainActor [weak self] in
+                guard let self, let data, !data.isEmpty else {
+                    completion?(nil)
+                    return
+                }
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent("\(host)-\(Int(Date().timeIntervalSince1970)).pdf")
+                do {
+                    try data.write(to: dest)
+                    self.onDownloadFinished?()
+                    completion?(dest)
+                } catch {
+                    completion?(nil)
+                }
+            }
+        }
+        if let b = blinkWebView {
+            let cfg = CWKPDFConfiguration()
+            b.createPDF(with: cfg) { data, _ in writePDF(data) }
+        } else if let w = wkWebView {
+            let cfg = WKPDFConfiguration()
+            w.createPDF(configuration: cfg) { result in
+                if case .success(let data) = result { writePDF(data) } else { writePDF(nil) }
+            }
+        } else {
+            completion?(nil)
+        }
+    }
+
+    /// Presents native iOS AirPrint using CWKWebView.viewPrintFormatter() / WKWebView.viewPrintFormatter().
+    public func printCurrentPage() {
+        let printer = UIPrintInteractionController.shared
+        let info = UIPrintInfo(dictionary: nil)
+        info.outputType = .general
+        info.jobName = title.isEmpty ? (url?.host ?? "RunUntil Browser Page") : title
+        printer.printInfo = info
+        printer.printFormatter = blinkWebView?.viewPrintFormatter() ?? wkWebView?.viewPrintFormatter()
+        printer.present(animated: true, completionHandler: nil)
     }
 
     public func captureThumbnail() {
@@ -1077,6 +1136,7 @@ public final class BrowserManager: ObservableObject {
     @Published public var bookmarks: [BrowserBookmark]
     @Published public var history: [HistoryEntry]
     @Published public var downloads: [DownloadedFile] = []
+    @Published public var recentlyClosedTabs: [PersistedTabEntry] = []
     @Published public var settings: BrowserSettings {
         didSet { persistSettings() }
     }
@@ -1463,8 +1523,38 @@ public final class BrowserManager: ObservableObject {
         return tab
     }
 
+    public func saveCurrentPageAsPDF() {
+        focusedTab.savePageAsPDF { [weak self] savedURL in
+            if let savedURL {
+                self?.refreshDownloads()
+                self?.showToast("Saved PDF: \(savedURL.lastPathComponent)")
+            } else {
+                self?.showToast("Could not export PDF")
+            }
+        }
+    }
+
+    @discardableResult
+    public func reopenLastClosedTab() -> BrowserTab? {
+        guard !recentlyClosedTabs.isEmpty else { return nil }
+        let entry = recentlyClosedTabs.removeFirst()
+        guard let url = URL(string: entry.urlString) else { return nil }
+        let tab = newTab(url: url, isPrivate: false)
+        tab.title = entry.title
+        showToast("Reopened \(url.host ?? entry.title)")
+        return tab
+    }
+
     public func closeTab(_ tab: BrowserTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        if !tab.isPrivate, let u = tab.url,
+           let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            let entry = PersistedTabEntry(urlString: u.absoluteString, title: tab.title.isEmpty ? (u.host ?? u.absoluteString) : tab.title)
+            recentlyClosedTabs.insert(entry, at: 0)
+            if recentlyClosedTabs.count > 15 {
+                recentlyClosedTabs = Array(recentlyClosedTabs.prefix(15))
+            }
+        }
         tabs.remove(at: idx)
         if splitSecondaryTabID == tab.id {
             splitSecondaryTabID = tabs.first(where: { $0.id != activeTabID })?.id

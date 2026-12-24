@@ -403,7 +403,26 @@ private struct ActiveTabObservedView: View {
                                     systemImage: tab.isDarkWebMode ? "sun.max" : "moon.fill"
                                 )
                             }
+                            Button {
+                                manager.saveCurrentPageAsPDF()
+                            } label: {
+                                Label("Save Page as PDF", systemImage: "doc.richtext")
+                            }
+                            Button {
+                                tab.printCurrentPage()
+                            } label: {
+                                Label("Print Page…", systemImage: "printer")
+                            }
                             Divider()
+                        }
+                        if !manager.recentlyClosedTabs.isEmpty {
+                            Button {
+                                if let reopened = manager.reopenLastClosedTab() {
+                                    omniboxText = reopened.url?.absoluteString ?? ""
+                                }
+                            } label: {
+                                Label("Reopen Closed Tab", systemImage: "arrow.uturn.backward")
+                            }
                         }
                         Button {
                             _ = manager.newTab(isPrivate: false)
@@ -707,6 +726,20 @@ private struct ActiveTabObservedView: View {
                 .keyboardShortcut("]", modifiers: .command)
             Button("") { tab.presentFindInPage() }
                 .keyboardShortcut("f", modifiers: .command)
+            Button("") {
+                if let reopened = manager.reopenLastClosedTab() {
+                    omniboxText = reopened.url?.absoluteString ?? ""
+                }
+            }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+            Button("") { tab.stepPageZoom(by: 0.15) }
+                .keyboardShortcut("+", modifiers: .command)
+            Button("") { tab.stepPageZoom(by: -0.15) }
+                .keyboardShortcut("-", modifiers: .command)
+            Button("") { tab.setPageZoom(1.0) }
+                .keyboardShortcut("0", modifiers: .command)
+            Button("") { if tab.url != nil { tab.printCurrentPage() } }
+                .keyboardShortcut("p", modifiers: .command)
             Button("") { manager.toggleIPadSplitView() }
                 .keyboardShortcut("\\", modifiers: .command)
             Button("") { showSettingsSheet = true }
@@ -1087,6 +1120,15 @@ private struct ActiveTabObservedView: View {
 private struct TabsSwitcherSheet: View {
     @ObservedObject var manager: BrowserManager
     let onDone: () -> Void
+    @State private var tabQuery: String = ""
+
+    private var filteredTabs: [BrowserTab] {
+        let q = tabQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return manager.tabs }
+        return manager.tabs.filter { t in
+            t.title.lowercased().contains(q) || (t.url?.absoluteString.lowercased().contains(q) ?? false)
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -1097,6 +1139,20 @@ private struct TabsSwitcherSheet: View {
                         .font(.system(.headline, design: .monospaced).weight(.bold))
                         .foregroundStyle(BrowserTheme.amber)
                     Spacer()
+                    if !manager.recentlyClosedTabs.isEmpty {
+                        Button {
+                            _ = manager.reopenLastClosedTab()
+                            onDone()
+                        } label: {
+                            Label("Reopen", systemImage: "arrow.uturn.backward")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.green)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(BrowserTheme.green.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                        }
+                    }
                     Button {
                         _ = manager.newTab(isPrivate: true)
                         onDone()
@@ -1129,11 +1185,37 @@ private struct TabsSwitcherSheet: View {
                 .padding(14)
                 .background(BrowserTheme.surface)
 
+                // Live Tab Search bar
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(BrowserTheme.dim)
+                    TextField("Search open tabs…", text: $tabQuery)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(BrowserTheme.text)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                    if !tabQuery.isEmpty {
+                        Button { tabQuery = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(BrowserTheme.dim)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(BrowserTheme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+                .background(BrowserTheme.surface)
+
                 Rectangle().fill(BrowserTheme.border).frame(height: 1)
 
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                        ForEach(manager.tabs) { tab in
+                        ForEach(filteredTabs) { tab in
                             TabCard(
                                 tab: tab,
                                 isActive: tab.id == manager.activeTabID,
@@ -1644,12 +1726,55 @@ private struct SiteInspectorSheet: View {
                 }
 
                 Section("Page Quick Controls") {
+                    HStack {
+                        Label("Page Zoom", systemImage: "textformat.size")
+                        Spacer()
+                        Button { tab.stepPageZoom(by: -0.15) } label: {
+                            Text("A−")
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(BrowserTheme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                        Button { tab.setPageZoom(1.0) } label: {
+                            Text("\(Int((tab.pageZoom * 100).rounded()))%")
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.amber)
+                                .frame(minWidth: 44)
+                        }
+                        .buttonStyle(.plain)
+                        Button { tab.stepPageZoom(by: 0.15) } label: {
+                            Text("A+")
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(BrowserTheme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
                     Button {
                         tab.toggleReaderMode()
                         onClose()
                     } label: {
                         Label(tab.isReaderMode ? "Exit Reader Mode" : "Reader Mode", systemImage: "doc.plaintext")
                             .foregroundStyle(BrowserTheme.amber)
+                    }
+                    Button {
+                        manager.saveCurrentPageAsPDF()
+                        onClose()
+                    } label: {
+                        Label("Save Page as PDF", systemImage: "doc.richtext")
+                    }
+                    Button {
+                        onClose()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            tab.printCurrentPage()
+                        }
+                    } label: {
+                        Label("Print Page (⌘P)", systemImage: "printer")
                     }
                     Button {
                         tab.toggleDarkWebMode()
