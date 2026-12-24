@@ -145,6 +145,7 @@ public struct BrowserSettings: Codable, Equatable {
     public var searchEngine: EUSearchEngine = .duckduckgo
     public var blockThirdPartyCookies: Bool = true
     public var adBlockerEnabled: Bool = true
+    public var hideCookieBanners: Bool = true
     public var httpsFirst: Bool = true
     public var bottomAddressBar: Bool = false
     public var developerToolsOptIn: Bool = false
@@ -157,6 +158,7 @@ public struct BrowserSettings: Codable, Equatable {
         searchEngine: EUSearchEngine = .duckduckgo,
         blockThirdPartyCookies: Bool = true,
         adBlockerEnabled: Bool = true,
+        hideCookieBanners: Bool = true,
         httpsFirst: Bool = true,
         bottomAddressBar: Bool = false,
         developerToolsOptIn: Bool = false,
@@ -168,6 +170,7 @@ public struct BrowserSettings: Codable, Equatable {
         self.searchEngine = searchEngine
         self.blockThirdPartyCookies = blockThirdPartyCookies
         self.adBlockerEnabled = adBlockerEnabled
+        self.hideCookieBanners = hideCookieBanners
         self.httpsFirst = httpsFirst
         self.bottomAddressBar = bottomAddressBar
         self.developerToolsOptIn = developerToolsOptIn
@@ -177,7 +180,7 @@ public struct BrowserSettings: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case engine, searchEngine, blockThirdPartyCookies, adBlockerEnabled, httpsFirst, bottomAddressBar
+        case engine, searchEngine, blockThirdPartyCookies, adBlockerEnabled, hideCookieBanners, httpsFirst, bottomAddressBar
         case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode, iCloudSyncEnabled
     }
 
@@ -187,6 +190,7 @@ public struct BrowserSettings: Codable, Equatable {
         searchEngine = try c.decodeIfPresent(EUSearchEngine.self, forKey: .searchEngine) ?? .duckduckgo
         blockThirdPartyCookies = try c.decodeIfPresent(Bool.self, forKey: .blockThirdPartyCookies) ?? true
         adBlockerEnabled = try c.decodeIfPresent(Bool.self, forKey: .adBlockerEnabled) ?? true
+        hideCookieBanners = try c.decodeIfPresent(Bool.self, forKey: .hideCookieBanners) ?? true
         httpsFirst = try c.decodeIfPresent(Bool.self, forKey: .httpsFirst) ?? true
         bottomAddressBar = try c.decodeIfPresent(Bool.self, forKey: .bottomAddressBar) ?? false
         developerToolsOptIn = try c.decodeIfPresent(Bool.self, forKey: .developerToolsOptIn) ?? false
@@ -363,6 +367,12 @@ public struct PageThemeColor: Equatable {
         self.blue = min(max(blue, 0), 1)
     }
 
+    public init?(uiColor: UIColor) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard uiColor.getRed(&r, green: &g, blue: &b, alpha: &a), a >= 0.25 else { return nil }
+        self.init(red: Double(r), green: Double(g), blue: Double(b))
+    }
+
     /// Parses CSS `#RGB`, `#RRGGBB`, `rgb(r, g, b)`, and `rgba(r, g, b, a)` strings.
     public static func parseCSS(_ raw: String) -> PageThemeColor? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -400,12 +410,35 @@ public struct PageThemeColor: Equatable {
     }
 }
 
+public struct WebContextMenuTarget: Identifiable, Equatable {
+    public let id = UUID()
+    public let linkURL: URL?
+    public let imageURL: URL?
+    public let title: String
+
+    public init(linkURL: URL?, imageURL: URL?, title: String) {
+        self.linkURL = linkURL
+        self.imageURL = imageURL
+        self.title = title
+    }
+}
+
+private final class SimultaneousLongPressDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
 // MARK: - Individual Browser Tab (Normal or Isolated Private — Blink CWKWebView or Apple WKWebView)
 @MainActor
 public final class BrowserTab: ObservableObject, Identifiable {
     public let id: UUID
     public let isPrivate: Bool
     public let engine: BrowserEngineChoice
+    private let hideCookieBannersEnabled: Bool
 
     @Published public var url: URL?
     @Published public var title: String = "Start Page"
@@ -417,6 +450,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var isReaderMode: Bool = false
     @Published public var isDarkWebMode: Bool = false
     @Published public var themeColor: PageThemeColor? = nil
+    @Published public var isChromeCollapsed: Bool = false
+    @Published public var contextMenuTarget: WebContextMenuTarget? = nil
     @Published public var thumbnail: UIImage?
     @Published public var lastError: String?
     @Published public var crashNotice: String?
@@ -434,8 +469,12 @@ public final class BrowserTab: ObservableObject, Identifiable {
 
     private let cwkProxy = TabNavDelegateProxy()
     private let wkProxy = WKTabNavDelegateProxy()
+    private let longPressDelegate = SimultaneousLongPressDelegate()
     private var refreshControl: UIRefreshControl?
     private var progressObs: NSKeyValueObservation?
+    private var themeColorObs: NSKeyValueObservation?
+    private var scrollOffsetObs: NSKeyValueObservation?
+    private var lastScrollY: CGFloat = 0
     public var onVisited: ((URL, String) -> Void)?
     public var onOpenInNewTab: ((URL) -> Void)?
     public var onDownloadFinished: (() -> Void)?
@@ -451,6 +490,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
         self.id = id
         self.isPrivate = isPrivate
         self.engine = chosenEngine
+        self.hideCookieBannersEnabled = settings.hideCookieBanners
 
         let darkBg = UIColor(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x12 / 255.0, alpha: 1.0)
         let rc = UIRefreshControl()
@@ -480,6 +520,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
             wv.allowsBackForwardNavigationGestures = true
             wv.isFindInteractionEnabled = true
             wv.backgroundColor = darkBg
+            wv.underPageBackgroundColor = darkBg
             wv.scrollView?.backgroundColor = darkBg
             wv.scrollView?.bounces = true
             wv.scrollView?.alwaysBounceVertical = true
@@ -497,6 +538,18 @@ public final class BrowserTab: ObservableObject, Identifiable {
             self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor [weak self] in self?.estimatedProgress = wv.estimatedProgress }
             }
+            self.themeColorObs = wv.observe(\.themeColor, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isPrivate else { return }
+                    if let c = wv.themeColor, let parsed = PageThemeColor(uiColor: c) {
+                        self.themeColor = parsed
+                    }
+                }
+            }
+            if let sv = wv.scrollView {
+                self.observeScrollCollapse(sv)
+            }
+            self.installLongPressRecognizer(on: wv)
 
             if settings.blockThirdPartyCookies {
                 let ucc = cfg.userContentController
@@ -518,6 +571,12 @@ public final class BrowserTab: ObservableObject, Identifiable {
                     RunUntilPrivacyShield.attachIfEnabled(true, to: ucc)
                 }
             }
+            if settings.hideCookieBanners {
+                let ucc = cfg.userContentController
+                Task { @MainActor in
+                    RunUntilPrivacyShield.attachCookieBannerShieldIfEnabled(true, to: ucc)
+                }
+            }
         } else {
             let cfg = WKWebViewConfiguration()
             cfg.websiteDataStore = isPrivate ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
@@ -529,6 +588,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
             wv.allowsBackForwardNavigationGestures = true
             wv.isFindInteractionEnabled = true
             wv.backgroundColor = darkBg
+            wv.underPageBackgroundColor = darkBg
             wv.scrollView.backgroundColor = darkBg
             wv.scrollView.bounces = true
             wv.scrollView.alwaysBounceVertical = true
@@ -546,6 +606,16 @@ public final class BrowserTab: ObservableObject, Identifiable {
             self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor [weak self] in self?.estimatedProgress = wv.estimatedProgress }
             }
+            self.themeColorObs = wv.observe(\.themeColor, options: [.new]) { [weak self] wv, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isPrivate else { return }
+                    if let c = wv.themeColor, let parsed = PageThemeColor(uiColor: c) {
+                        self.themeColor = parsed
+                    }
+                }
+            }
+            self.observeScrollCollapse(wv.scrollView)
+            self.installLongPressRecognizer(on: wv)
 
             if settings.blockThirdPartyCookies {
                 let ucc = cfg.userContentController
@@ -559,6 +629,12 @@ public final class BrowserTab: ObservableObject, Identifiable {
                     ) {
                         ucc.add(list)
                     }
+                }
+            }
+            if settings.hideCookieBanners {
+                let ucc = cfg.userContentController
+                Task { @MainActor in
+                    RunUntilPrivacyShield.attachCookieBannerShieldIfEnabled(true, to: ucc)
                 }
             }
         }
@@ -685,9 +761,116 @@ public final class BrowserTab: ObservableObject, Identifiable {
         }
     }
 
+    private func observeScrollCollapse(_ scrollView: UIScrollView) {
+        scrollOffsetObs = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+            let y = sv.contentOffset.y
+            let contentH = sv.contentSize.height
+            let boundsH = sv.bounds.height
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.updateScrollCollapse(offsetY: y, contentHeight: contentH, boundsHeight: boundsH)
+            }
+        }
+    }
+
+    public func updateScrollCollapse(offsetY y: CGFloat, contentHeight: CGFloat, boundsHeight: CGFloat) {
+        guard url != nil, !isLoading, contentHeight > boundsHeight + 140 else {
+            if isChromeCollapsed { isChromeCollapsed = false }
+            lastScrollY = max(0, y)
+            return
+        }
+        let delta = y - lastScrollY
+        if y <= 16 {
+            if isChromeCollapsed { isChromeCollapsed = false }
+            lastScrollY = max(0, y)
+        } else if delta > 28 && y > 72 {
+            if !isChromeCollapsed { isChromeCollapsed = true }
+            lastScrollY = y
+        } else if delta < -18 {
+            if isChromeCollapsed { isChromeCollapsed = false }
+            lastScrollY = y
+        }
+    }
+
+    private func installLongPressRecognizer(on view: UIView) {
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressGesture(_:)))
+        lp.minimumPressDuration = 0.48
+        lp.cancelsTouchesInView = false
+        lp.delegate = longPressDelegate
+        view.addGestureRecognizer(lp)
+    }
+
+    @objc private func handleLongPressGesture(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began, url != nil else { return }
+        let pt = gesture.location(in: containerView)
+        let js = """
+        (() => {
+          const el = document.elementFromPoint(\(Int(pt.x)), \(Int(pt.y)));
+          if (!el) return null;
+          let link = '', title = '';
+          const a = el.closest ? el.closest('a[href]') : null;
+          if (a && a.href) {
+            link = a.href;
+            title = (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().slice(0, 80);
+          }
+          let img = '';
+          const imgEl = el.tagName === 'IMG' ? el : (el.closest ? el.closest('img') : null);
+          if (imgEl) {
+            img = imgEl.currentSrc || imgEl.src || '';
+            if (!title) title = (imgEl.alt || '').trim().slice(0, 80);
+          }
+          if (!link && !img) return null;
+          return JSON.stringify({ link, img, title });
+        })()
+        """
+        let handleHit: (Any?) -> Void = { [weak self] val in
+            Task { @MainActor [weak self] in
+                guard let self, let raw = val as? String,
+                      let data = raw.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return }
+                if let target = Self.resolveContextMenuHit(
+                    linkRaw: obj["link"],
+                    imageRaw: obj["img"],
+                    title: obj["title"]
+                ) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    self.contextMenuTarget = target
+                }
+            }
+        }
+        if let b = blinkWebView {
+            b.evaluateJavaScript(js) { val, _ in handleHit(val) }
+        } else if let w = wkWebView {
+            w.evaluateJavaScript(js) { val, _ in handleHit(val) }
+        }
+    }
+
+    public static func resolveContextMenuHit(linkRaw: String?, imageRaw: String?, title: String?) -> WebContextMenuTarget? {
+        let validURL: (String?) -> URL? = { s in
+            guard let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty,
+                  let u = URL(string: s),
+                  let scheme = u.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { return nil }
+            return u
+        }
+        let link = validURL(linkRaw)
+        let img = validURL(imageRaw)
+        guard link != nil || img != nil else { return nil }
+        let cleanTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (link?.absoluteString ?? img?.lastPathComponent ?? "Link")
+        return WebContextMenuTarget(linkURL: link, imageURL: img, title: cleanTitle)
+    }
+
     public func extractThemeColor() {
         guard !isPrivate, url != nil else {
             themeColor = nil
+            return
+        }
+        // Fast path: native KVO-backed CWKWebView.themeColor / WKWebView.themeColor (0ms JS overhead)
+        if let nativeColor = blinkWebView?.themeColor ?? wkWebView?.themeColor,
+           let parsed = PageThemeColor(uiColor: nativeColor) {
+            themeColor = parsed
             return
         }
         let js = """
@@ -752,6 +935,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
     fileprivate func handleStart(url newURL: URL?) {
         isLoading = true
         isReaderMode = false
+        isChromeCollapsed = false
+        lastScrollY = 0
         lastError = nil
         if let newURL {
             if newURL.host != self.url?.host {
@@ -765,6 +950,10 @@ public final class BrowserTab: ObservableObject, Identifiable {
         if let newURL { self.url = newURL }
         canGoBack = blinkWebView?.canGoBack ?? wkWebView?.canGoBack ?? false
         canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
+        if hideCookieBannersEnabled {
+            blinkWebView?.evaluateJavaScript(RunUntilPrivacyShield.cookieBannerCosmeticJS, completionHandler: nil)
+            wkWebView?.evaluateJavaScript(RunUntilPrivacyShield.cookieBannerCosmeticJS, completionHandler: nil)
+        }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             self?.extractThemeColor()
@@ -781,6 +970,10 @@ public final class BrowserTab: ObservableObject, Identifiable {
         self.title = resolvedTitle
         canGoBack = blinkWebView?.canGoBack ?? wkWebView?.canGoBack ?? false
         canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
+        if hideCookieBannersEnabled {
+            blinkWebView?.evaluateJavaScript(RunUntilPrivacyShield.cookieBannerCosmeticJS, completionHandler: nil)
+            wkWebView?.evaluateJavaScript(RunUntilPrivacyShield.cookieBannerCosmeticJS, completionHandler: nil)
+        }
         extractThemeColor()
         if !isPrivate, let resolvedURL {
             onVisited?(resolvedURL, resolvedTitle)
@@ -1127,6 +1320,45 @@ public final class BrowserManager: ObservableObject {
     public func removeDownload(_ item: DownloadedFile) {
         try? FileManager.default.removeItem(at: item.fileURL)
         refreshDownloads()
+    }
+
+    /// Saves a long-pressed image or resource straight into Documents/Downloads (zero NSPhotoLibrary keys required).
+    public func downloadResourceToFiles(from remoteURL: URL) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: remoteURL)
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let suggested = response.suggestedFilename ?? remoteURL.lastPathComponent
+                let safeName = suggested.isEmpty ? "image-\(Int(Date().timeIntervalSince1970)).png" : suggested
+                var dest = dir.appendingPathComponent(safeName)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    dest = dir.appendingPathComponent("\(Int(Date().timeIntervalSince1970))-\(safeName)")
+                }
+                try data.write(to: dest)
+                self.refreshDownloads()
+                self.showToast("Saved \(dest.lastPathComponent) to Downloads")
+            } catch {
+                self.showToast("Download failed")
+            }
+        }
+    }
+
+    /// Switches to an adjacent open tab (+1 next, -1 previous) for bottom-bar swipe gestures.
+    @discardableResult
+    public func switchTab(offset: Int) -> Bool {
+        guard tabs.count > 1, let idx = tabs.firstIndex(where: { $0.id == activeTabID }) else {
+            return false
+        }
+        let targetIdx = idx + offset
+        guard targetIdx >= 0 && targetIdx < tabs.count else { return false }
+        tabs[idx].captureThumbnail()
+        activeTabID = tabs[targetIdx].id
+        UISelectionFeedbackGenerator().selectionChanged()
+        return true
     }
 
     private static func discoverDownloads() -> [DownloadedFile] {

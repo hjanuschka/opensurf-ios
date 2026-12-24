@@ -167,6 +167,9 @@ private struct ActiveTabObservedView: View {
 
     private var accent: Color { tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
     private var useBottomOmnibox: Bool { hSizeClass == .compact && manager.settings.bottomAddressBar }
+    private var showCollapsedTopBar: Bool {
+        hSizeClass == .compact && !useBottomOmnibox && tab.isChromeCollapsed && !omniboxFocused.wrappedValue && tab.url != nil
+    }
     private var activeThemeColor: PageThemeColor? {
         guard !tab.isPrivate, tab.url != nil else { return nil }
         return tab.themeColor
@@ -207,14 +210,19 @@ private struct ActiveTabObservedView: View {
                     }
 
                     if !useBottomOmnibox {
-                        omniboxBar
+                        if showCollapsedTopBar {
+                            collapsedTopDomainBar
+                        } else {
+                            omniboxBar
+                        }
                     } else if hSizeClass != .regular {
                         // Keep a 1pt anchor so the iOS status bar safe area still receives the dynamic theme-color tint.
                         Color.clear.frame(height: 1)
                     }
                 }
                 .background(topChromeBg.ignoresSafeArea(edges: .top))
-                .animation(.easeInOut(duration: 0.26), value: activeThemeColor)
+                .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
+                .animation(.easeInOut(duration: 0.20), value: showCollapsedTopBar)
 
                 if !useBottomOmnibox {
                     progressDivider
@@ -376,6 +384,17 @@ private struct ActiveTabObservedView: View {
                 .padding(.vertical, 6)
                 .background(BrowserTheme.surface)
                 .environment(\.colorScheme, .dark)
+                .gesture(
+                    DragGesture(minimumDistance: 28, coordinateSpace: .local)
+                        .onEnded { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                            if value.translation.width < -36 {
+                                _ = manager.switchTab(offset: 1)
+                            } else if value.translation.width > 36 {
+                                _ = manager.switchTab(offset: -1)
+                            }
+                        }
+                )
             }
 
             // Hardware Keyboard Shortcuts (iPad Magic Keyboard / External Keyboards)
@@ -399,6 +418,45 @@ private struct ActiveTabObservedView: View {
             }
         }
         .preferredColorScheme(topChromeIsLight ? .light : .dark)
+        .confirmationDialog(
+            tab.contextMenuTarget?.title ?? "Link Actions",
+            isPresented: Binding(
+                get: { tab.contextMenuTarget != nil },
+                set: { if !$0 { tab.contextMenuTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = tab.contextMenuTarget {
+                if let linkURL = target.linkURL {
+                    Button("Open in New Tab") {
+                        _ = manager.newTab(url: linkURL, isPrivate: tab.isPrivate)
+                    }
+                    Button("Open in New Private Tab") {
+                        _ = manager.newTab(url: linkURL, isPrivate: true)
+                    }
+                    Button("Copy Link") {
+                        UIPasteboard.general.string = linkURL.absoluteString
+                        manager.showToast("Copied link")
+                    }
+                    Button("Share Link…") {
+                        shareURL = linkURL
+                    }
+                }
+                if let imgURL = target.imageURL {
+                    Button("Open Image in New Tab") {
+                        _ = manager.newTab(url: imgURL, isPrivate: tab.isPrivate)
+                    }
+                    Button("Download Image to Files") {
+                        manager.downloadResourceToFiles(from: imgURL)
+                    }
+                    Button("Copy Image URL") {
+                        UIPasteboard.general.string = imgURL.absoluteString
+                        manager.showToast("Copied image URL")
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
         .onChange(of: tab.url) { _, newURL in
             if !omniboxFocused.wrappedValue {
                 omniboxText = newURL?.absoluteString ?? ""
@@ -410,6 +468,29 @@ private struct ActiveTabObservedView: View {
         .onChange(of: manager.focusedSplitPane) { _, _ in
             omniboxText = manager.focusedTab.url?.absoluteString ?? ""
         }
+    }
+
+    private var collapsedTopDomainBar: some View {
+        Button {
+            tab.isChromeCollapsed = false
+        } label: {
+            HStack(spacing: 5) {
+                if tab.url?.scheme == "https" {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(topChromeFG.opacity(0.75))
+                }
+                Text(tab.url?.host ?? tab.title)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(topChromeFG)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Expand address bar")
     }
 
     private var omniboxBar: some View {
@@ -1310,6 +1391,8 @@ private struct BrowserSettingsSheet: View {
 
                 Section("Privacy & Security") {
                     Toggle("Block Ads & Trackers (Built-In Shield · \(RunUntilPrivacyShield.ruleCount) rules)", isOn: $manager.settings.adBlockerEnabled)
+                        .tint(BrowserTheme.amber)
+                    Toggle("Hide EU Cookie Banners (\(RunUntilPrivacyShield.cookieBannerRuleCount) CMPs)", isOn: $manager.settings.hideCookieBanners)
                         .tint(BrowserTheme.amber)
                     Toggle("Block Third-Party Cookies", isOn: $manager.settings.blockThirdPartyCookies)
                         .tint(BrowserTheme.amber)

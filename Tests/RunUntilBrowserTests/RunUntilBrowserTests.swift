@@ -266,5 +266,54 @@ final class RunUntilBrowserTests: XCTestCase {
         XCTAssertEqual(extracted.red, 200.0 / 255.0, accuracy: 0.02)
         XCTAssertEqual(extracted.green, 16.0 / 255.0, accuracy: 0.02)
         XCTAssertEqual(extracted.blue, 46.0 / 255.0, accuracy: 0.02)
+
+        // 3. Native CWKWebView.underPageBackgroundColor & native themeColor parity
+        XCTAssertNotNil(wv.underPageBackgroundColor)
+        let nativeColor = try XCTUnwrap(wv.themeColor)
+        let fromNative = try XCTUnwrap(PageThemeColor(uiColor: nativeColor))
+        XCTAssertEqual(fromNative.red, 200.0 / 255.0, accuracy: 0.02)
+    }
+
+    func testDailyDriverUXAndCookieBannerShield() throws {
+        // 1. EU Cookie Banner Shield compiles valid JSON covering Didomi + Sourcepoint + OneTrust
+        XCTAssertGreaterThanOrEqual(RunUntilPrivacyShield.cookieBannerRuleCount, 12)
+        let cmpJSON = RunUntilPrivacyShield.encodedCookieBannerRulesJSON()
+        XCTAssertTrue(cmpJSON.contains("privacy-center"))
+        XCTAssertTrue(cmpJSON.contains("privacy-mgmt"))
+        let parsed = try JSONSerialization.jsonObject(with: Data(cmpJSON.utf8)) as? [[String: Any]]
+        XCTAssertEqual(parsed?.count, RunUntilPrivacyShield.cookieBannerRuleCount)
+
+        // 2. Long-press link/image context menu resolver
+        let hit = try XCTUnwrap(BrowserTab.resolveContextMenuHit(
+            linkRaw: "https://news.ycombinator.com/item?id=1",
+            imageRaw: "https://example.com/hero.png",
+            title: "  Show HN  "
+        ))
+        XCTAssertEqual(hit.linkURL?.absoluteString, "https://news.ycombinator.com/item?id=1")
+        XCTAssertEqual(hit.imageURL?.absoluteString, "https://example.com/hero.png")
+        XCTAssertEqual(hit.title, "Show HN")
+        XCTAssertNil(BrowserTab.resolveContextMenuHit(linkRaw: "javascript:void(0)", imageRaw: nil, title: "bad"))
+
+        // 3. Scroll-to-collapse top chrome state machine
+        let manager = BrowserManager()
+        let tab = manager.activeTab
+        tab.url = URL(string: "https://en.wikipedia.org/wiki/Chromium")
+        tab.isLoading = false
+        tab.updateScrollCollapse(offsetY: 0, contentHeight: 2400, boundsHeight: 700)
+        XCTAssertFalse(tab.isChromeCollapsed)
+        tab.updateScrollCollapse(offsetY: 120, contentHeight: 2400, boundsHeight: 700)
+        XCTAssertTrue(tab.isChromeCollapsed)
+        tab.updateScrollCollapse(offsetY: 80, contentHeight: 2400, boundsHeight: 700)
+        XCTAssertFalse(tab.isChromeCollapsed)
+
+        // 4. Bottom-bar swipe tab switching
+        let tab1 = manager.activeTab
+        let tab2 = manager.newTab(isPrivate: false)
+        XCTAssertEqual(manager.activeTabID, tab2.id)
+        XCTAssertTrue(manager.switchTab(offset: -1))
+        XCTAssertEqual(manager.activeTabID, tab1.id)
+        XCTAssertFalse(manager.switchTab(offset: -1))
+        XCTAssertTrue(manager.switchTab(offset: 1))
+        XCTAssertEqual(manager.activeTabID, tab2.id)
     }
 }
