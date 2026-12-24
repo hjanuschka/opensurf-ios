@@ -299,11 +299,11 @@ final class RunUntilBrowserTests: XCTestCase {
         let tab = manager.activeTab
         tab.url = URL(string: "https://en.wikipedia.org/wiki/Chromium")
         tab.isLoading = false
-        tab.updateScrollCollapse(offsetY: 0, contentHeight: 2400, boundsHeight: 700)
+        tab.updateScrollCollapse(offsetY: 0, contentHeight: 2400, boundsHeight: 700, bypassCooldown: true)
         XCTAssertFalse(tab.isChromeCollapsed)
-        tab.updateScrollCollapse(offsetY: 120, contentHeight: 2400, boundsHeight: 700)
+        tab.updateScrollCollapse(offsetY: 120, contentHeight: 2400, boundsHeight: 700, bypassCooldown: true)
         XCTAssertTrue(tab.isChromeCollapsed)
-        tab.updateScrollCollapse(offsetY: 80, contentHeight: 2400, boundsHeight: 700)
+        tab.updateScrollCollapse(offsetY: 80, contentHeight: 2400, boundsHeight: 700, bypassCooldown: true)
         XCTAssertFalse(tab.isChromeCollapsed)
 
         // 4. Bottom-bar swipe tab switching

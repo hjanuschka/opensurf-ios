@@ -219,62 +219,105 @@ private struct ActiveTabObservedView: View {
             BrowserTheme.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Top safe-area + iPad Tab Strip + Top Omnibox share Safari-style dynamic <meta name="theme-color"> tint!
-                VStack(spacing: 0) {
-                    if hSizeClass == .regular {
-                        iPadTabStrip
-                        Rectangle().fill(topChromeBorder).frame(height: 1)
-                    }
+                // Main Content Viewport + Top Chrome in a zero-resize ZStack so collapsing the omnibox
+                // NEVER resizes CWKWebView's Metal/IOSurface swapchain mid-scroll (0 black flash, locked 60fps).
+                if hSizeClass == .compact && !useBottomOmnibox && !manager.settings.engineCompareSplitMode && tab.url != nil {
+                    GeometryReader { geo in
+                        let expandedH: CGFloat = 54
+                        let collapsedH: CGFloat = 26
+                        ZStack(alignment: .top) {
+                            // Constant-height CWKWebView glides smoothly by 28pt on GPU with zero surface reallocation!
+                            BrowserEngineContainer(view: tab.containerView)
+                                .id(tab.id)
+                                .frame(width: geo.size.width, height: geo.size.height - collapsedH)
+                                .offset(y: showCollapsedTopBar ? collapsedH : expandedH)
+                                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                                .clipped()
+                                .animation(.easeInOut(duration: 0.22), value: showCollapsedTopBar)
 
-                    if !useBottomOmnibox {
-                        if showCollapsedTopBar {
-                            collapsedTopDomainBar
-                        } else {
-                            omniboxBar
+                            // Top safe-area + collapsible omnibox cleanly clipped with zero text overlap
+                            VStack(spacing: 0) {
+                                ZStack {
+                                    omniboxBar
+                                        .frame(height: expandedH)
+                                        .opacity(showCollapsedTopBar ? 0 : 1)
+                                        .allowsHitTesting(!showCollapsedTopBar)
+
+                                    collapsedTopDomainBar
+                                        .frame(height: collapsedH)
+                                        .opacity(showCollapsedTopBar ? 1 : 0)
+                                        .allowsHitTesting(showCollapsedTopBar)
+                                }
+                                .frame(height: showCollapsedTopBar ? collapsedH : expandedH)
+                                .clipped()
+
+                                progressDivider
+                            }
+                            .background(topChromeBg.ignoresSafeArea(edges: .top))
+                            .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
+                            .animation(.easeInOut(duration: 0.22), value: showCollapsedTopBar)
+
+                            if omniboxFocused.wrappedValue {
+                                autocompleteList
+                                    .padding(.top, expandedH)
+                            }
                         }
-                        progressDivider
-                    } else if hSizeClass != .regular {
-                        // Keep a 1pt anchor so the iOS status bar safe area still receives the dynamic theme-color tint.
-                        Color.clear.frame(height: 1)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                     }
-                }
-                .background(topChromeBg.ignoresSafeArea(edges: .top))
-                .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
-                .animation(.easeInOut(duration: 0.20), value: showCollapsedTopBar)
-
-                if !useBottomOmnibox && omniboxFocused.wrappedValue {
-                    autocompleteList
-                }
-
-                // Process-isolated crash banner if WebContent ever terminates
-                if let notice = tab.crashNotice {
-                    HStack(spacing: 8) {
-                        Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
-                            .foregroundStyle(BrowserTheme.amber)
-                        Text(notice)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(BrowserTheme.text)
-                        Spacer()
-                        Button("Reload") { tab.reload() }
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(BrowserTheme.amber)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(BrowserTheme.card)
-                }
-
-                // Main Content Viewport: Engine Compare Split, iPad 2-Tab Split, or Single Tab
-                if manager.settings.engineCompareSplitMode {
-                    engineCompareSplitViewport
-                } else if hSizeClass == .regular, manager.isSplitViewActive, let secondary = manager.splitSecondaryTab {
-                    iPadTwoTabSplitViewport(leftTab: manager.activeTab, rightTab: secondary)
-                } else if tab.url != nil {
-                    BrowserEngineContainer(view: tab.containerView)
-                        .id(tab.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    startPage
+                    // Top safe-area + iPad Tab Strip + Top Omnibox share Safari-style dynamic <meta name="theme-color"> tint!
+                    VStack(spacing: 0) {
+                        if hSizeClass == .regular {
+                            iPadTabStrip
+                            Rectangle().fill(topChromeBorder).frame(height: 1)
+                        }
+
+                        if !useBottomOmnibox {
+                            omniboxBar
+                            progressDivider
+                        } else if hSizeClass != .regular {
+                            // Keep a 1pt anchor so the iOS status bar safe area still receives the dynamic theme-color tint.
+                            Color.clear.frame(height: 1)
+                        }
+                    }
+                    .background(topChromeBg.ignoresSafeArea(edges: .top))
+                    .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
+
+                    if !useBottomOmnibox && omniboxFocused.wrappedValue {
+                        autocompleteList
+                    }
+
+                    // Process-isolated crash banner if WebContent ever terminates
+                    if let notice = tab.crashNotice {
+                        HStack(spacing: 8) {
+                            Image(systemName: "bolt.trianglebadge.exclamationmark.fill")
+                                .foregroundStyle(BrowserTheme.amber)
+                            Text(notice)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.text)
+                            Spacer()
+                            Button("Reload") { tab.reload() }
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.amber)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(BrowserTheme.card)
+                    }
+
+                    // Main Content Viewport: Engine Compare Split, iPad 2-Tab Split, or Single Tab
+                    if manager.settings.engineCompareSplitMode {
+                        engineCompareSplitViewport
+                    } else if hSizeClass == .regular, manager.isSplitViewActive, let secondary = manager.splitSecondaryTab {
+                        iPadTwoTabSplitViewport(leftTab: manager.activeTab, rightTab: secondary)
+                    } else if tab.url != nil {
+                        BrowserEngineContainer(view: tab.containerView)
+                            .id(tab.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        startPage
+                    }
                 }
 
                 // Bottom Omnibox (optional one-handed iPhone reachability)

@@ -476,6 +476,8 @@ public final class BrowserTab: ObservableObject, Identifiable {
     private var themeColorObs: NSKeyValueObservation?
     private var scrollOffsetObs: NSKeyValueObservation?
     private var lastScrollY: CGFloat = 0
+    private var lastChromeToggleAt: TimeInterval = 0
+    private var isDemoScrolling: Bool = false
     public var onVisited: ((URL, String) -> Void)?
     public var onOpenInNewTab: ((URL) -> Void)?
     public var onDownloadFinished: (() -> Void)?
@@ -767,34 +769,54 @@ public final class BrowserTab: ObservableObject, Identifiable {
             let y = sv.contentOffset.y
             let contentH = sv.contentSize.height
             let boundsH = sv.bounds.height
+            let userDriven = sv.isDragging || sv.isDecelerating
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !self.isDemoScrolling, userDriven else { return }
                 self.updateScrollCollapse(offsetY: y, contentHeight: contentH, boundsHeight: boundsH)
             }
         }
     }
 
-    public func updateScrollCollapse(offsetY y: CGFloat, contentHeight: CGFloat, boundsHeight: CGFloat) {
+    public func updateScrollCollapse(
+        offsetY y: CGFloat,
+        contentHeight: CGFloat,
+        boundsHeight: CGFloat,
+        bypassCooldown: Bool = false
+    ) {
         guard url != nil, !isLoading, contentHeight > boundsHeight + 140 else {
             if isChromeCollapsed { isChromeCollapsed = false }
             lastScrollY = max(0, y)
             return
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        let cooldownOK = bypassCooldown || (now - lastChromeToggleAt) > 0.45
         let delta = y - lastScrollY
         if y <= 16 {
-            if isChromeCollapsed { isChromeCollapsed = false }
+            if isChromeCollapsed {
+                isChromeCollapsed = false
+                lastChromeToggleAt = now
+            }
             lastScrollY = max(0, y)
-        } else if delta > 28 && y > 72 {
-            if !isChromeCollapsed { isChromeCollapsed = true }
+        } else if delta > 32 && y > 80 {
+            if !isChromeCollapsed && cooldownOK {
+                isChromeCollapsed = true
+                lastChromeToggleAt = now
+            }
             lastScrollY = y
-        } else if delta < -18 {
-            if isChromeCollapsed { isChromeCollapsed = false }
+        } else if delta < -24 {
+            if isChromeCollapsed && cooldownOK {
+                isChromeCollapsed = false
+                lastChromeToggleAt = now
+            }
             lastScrollY = y
         }
     }
 
     /// Smooth 60fps Blink-native requestAnimationFrame scroll (used by --demo-scroll-tour).
     public func smoothScroll(fromY startY: CGFloat, toY targetY: CGFloat, duration: TimeInterval) async {
+        isDemoScrolling = true
+        defer { isDemoScrolling = false }
+
         let durMs = max(200, Int(duration * 1000))
         let js = """
         (() => {
@@ -816,16 +838,16 @@ public final class BrowserTab: ObservableObject, Identifiable {
         blinkWebView?.evaluateJavaScript(js, completionHandler: nil)
         wkWebView?.evaluateJavaScript(js, completionHandler: nil)
 
-        // Mirror scroll progress to Safari-style top-chrome collapse while rAF animates in Blink
-        let polls = max(1, Int(duration * 20.0))
-        let stepNs = UInt64((duration / Double(polls)) * 1_000_000_000)
-        for i in 1...polls {
-            let p = Double(i) / Double(polls)
-            let eased = p < 0.5 ? 4 * p * p * p : 1 - pow(-2 * p + 2, 3) / 2
-            let estY = startY + (targetY - startY) * CGFloat(eased)
-            updateScrollCollapse(offsetY: estY, contentHeight: 3000, boundsHeight: 700)
-            try? await Task.sleep(nanoseconds: stepNs)
+        // Trigger ONE clean collapse on downward scroll, ONE clean expand on upward scroll — zero strobing!
+        let triggerDelay = UInt64(duration * 0.22 * 1_000_000_000)
+        try? await Task.sleep(nanoseconds: triggerDelay)
+        if targetY > startY + 80 {
+            isChromeCollapsed = true
+        } else if targetY <= 16 {
+            isChromeCollapsed = false
         }
+        let remaining = UInt64(max(0.05, duration * 0.78) * 1_000_000_000)
+        try? await Task.sleep(nanoseconds: remaining)
     }
 
     private func installLongPressRecognizer(on view: UIView) {
