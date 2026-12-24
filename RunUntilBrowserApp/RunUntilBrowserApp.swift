@@ -216,7 +216,11 @@ private struct ActiveTabObservedView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            BrowserTheme.bg.ignoresSafeArea()
+            // Paint root safe areas (including iPhone Duo side status-bar strip & landscape Dynamic Island)
+            // with activeThemeColor so dark/light status-bar contrast is always crisp on every form factor!
+            (activeThemeColor != nil ? topChromeBg : BrowserTheme.bg)
+                .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
 
             VStack(spacing: 0) {
                 // Main Content Viewport + Top Chrome in a zero-resize ZStack so collapsing the omnibox
@@ -253,7 +257,7 @@ private struct ActiveTabObservedView: View {
 
                                 progressDivider
                             }
-                            .background(topChromeBg.ignoresSafeArea(edges: .top))
+                            .background(topChromeBg.ignoresSafeArea(edges: [.top, .horizontal]))
                             .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
                             .animation(.easeInOut(duration: 0.22), value: showCollapsedTopBar)
 
@@ -281,7 +285,7 @@ private struct ActiveTabObservedView: View {
                             Color.clear.frame(height: 1)
                         }
                     }
-                    .background(topChromeBg.ignoresSafeArea(edges: .top))
+                    .background(topChromeBg.ignoresSafeArea(edges: [.top, .horizontal]))
                     .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
 
                     if !useBottomOmnibox && omniboxFocused.wrappedValue {
@@ -459,7 +463,7 @@ private struct ActiveTabObservedView: View {
                     .accessibilityLabel("Browser Menu")
                 }
                 .padding(.vertical, 6)
-                .background(BrowserTheme.surface)
+                .background(BrowserTheme.surface.ignoresSafeArea(edges: [.bottom, .horizontal]))
                 .environment(\.colorScheme, .dark)
                 .gesture(
                     DragGesture(minimumDistance: 28, coordinateSpace: .local)
