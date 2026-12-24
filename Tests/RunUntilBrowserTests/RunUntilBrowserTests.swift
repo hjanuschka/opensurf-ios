@@ -234,4 +234,37 @@ final class RunUntilBrowserTests: XCTestCase {
         let savedTabs = try JSONDecoder().decode([PersistedTabEntry].self, from: savedData)
         XCTAssertEqual(savedTabs.map(\.urlString), ["https://wpt.fyi/"])
     }
+
+    func testDynamicThemeColorParsingAndMetaTagExtraction() async throws {
+        // 1. CSS parser handles hex, shorthand hex, rgb(), rgba() & luminance contrast
+        let hnOrange = try XCTUnwrap(PageThemeColor.parseCSS("#ff6600"))
+        XCTAssertEqual(hnOrange.red, 1.0, accuracy: 0.01)
+        XCTAssertEqual(hnOrange.green, 0.4, accuracy: 0.01)
+        XCTAssertFalse(hnOrange.isLight)
+
+        let kroneRed = try XCTUnwrap(PageThemeColor.parseCSS("rgb(200, 16, 46)"))
+        XCTAssertFalse(kroneRed.isLight)
+
+        let brightWhite = try XCTUnwrap(PageThemeColor.parseCSS("#fff"))
+        XCTAssertTrue(brightWhite.isLight)
+
+        XCTAssertNil(PageThemeColor.parseCSS("rgba(0, 0, 0, 0)"))
+
+        // 2. Live Blink extraction of <meta name="theme-color">
+        let manager = BrowserManager()
+        let tab = manager.activeTab
+        let wv = try XCTUnwrap(tab.blinkWebView)
+        tab.url = URL(string: "https://example.com/")
+        _ = wv.loadHTMLString(
+            "<!doctype html><html><head><meta name=\"theme-color\" content=\"#c8102e\"></head><body>Hi</body></html>",
+            baseURL: URL(string: "https://example.com/")
+        )
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        tab.extractThemeColor()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let extracted = try XCTUnwrap(tab.themeColor)
+        XCTAssertEqual(extracted.red, 200.0 / 255.0, accuracy: 0.02)
+        XCTAssertEqual(extracted.green, 16.0 / 255.0, accuracy: 0.02)
+        XCTAssertEqual(extracted.blue, 46.0 / 255.0, accuracy: 0.02)
+    }
 }

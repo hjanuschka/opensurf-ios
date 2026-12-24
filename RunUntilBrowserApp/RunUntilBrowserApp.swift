@@ -63,7 +63,6 @@ public struct RunUntilBrowserRootView: View {
             showSiteInspectorSheet: $showSiteInspectorSheet,
             shareURL: $shareURL
         )
-        .preferredColorScheme(.dark)
         .onOpenURL { incomingURL in
             manager.openExternalURL(incomingURL)
             omniboxText = incomingURL.absoluteString
@@ -136,6 +135,7 @@ public struct RunUntilBrowserRootView: View {
             OnDeviceDevToolsSheet {
                 showDevToolsSheet = false
             }
+            .preferredColorScheme(.dark)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -167,21 +167,56 @@ private struct ActiveTabObservedView: View {
 
     private var accent: Color { tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
     private var useBottomOmnibox: Bool { hSizeClass == .compact && manager.settings.bottomAddressBar }
+    private var activeThemeColor: PageThemeColor? {
+        guard !tab.isPrivate, tab.url != nil else { return nil }
+        return tab.themeColor
+    }
+    private var topChromeBg: Color {
+        activeThemeColor?.color ?? BrowserTheme.surface
+    }
+    private var topChromeIsLight: Bool {
+        activeThemeColor?.isLight ?? false
+    }
+    private var topChromeFG: Color {
+        topChromeIsLight ? Color(red: 0x12 / 255.0, green: 0x12 / 255.0, blue: 0x14 / 255.0) : BrowserTheme.text
+    }
+    private var topChromePillBg: Color {
+        if tab.isPrivate { return BrowserTheme.purple.opacity(0.14) }
+        if activeThemeColor != nil {
+            return topChromeIsLight ? Color.black.opacity(0.11) : Color.black.opacity(0.28)
+        }
+        return BrowserTheme.card
+    }
+    private var topChromeBorder: Color {
+        if activeThemeColor != nil {
+            return topChromeIsLight ? Color.black.opacity(0.16) : Color.white.opacity(0.18)
+        }
+        return BrowserTheme.border
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             BrowserTheme.bg.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // iPad / Wide-screen Desktop-style Horizontal Tab Strip
-                if hSizeClass == .regular {
-                    iPadTabStrip
-                    Rectangle().fill(BrowserTheme.border).frame(height: 1)
-                }
+                // Top safe-area + iPad Tab Strip + Top Omnibox share Safari-style dynamic <meta name="theme-color"> tint!
+                VStack(spacing: 0) {
+                    if hSizeClass == .regular {
+                        iPadTabStrip
+                        Rectangle().fill(topChromeBorder).frame(height: 1)
+                    }
 
-                // Top Omnibox (default, and always top on iPad)
+                    if !useBottomOmnibox {
+                        omniboxBar
+                    } else if hSizeClass != .regular {
+                        // Keep a 1pt anchor so the iOS status bar safe area still receives the dynamic theme-color tint.
+                        Color.clear.frame(height: 1)
+                    }
+                }
+                .background(topChromeBg.ignoresSafeArea(edges: .top))
+                .animation(.easeInOut(duration: 0.26), value: activeThemeColor)
+
                 if !useBottomOmnibox {
-                    omniboxBar
                     progressDivider
                     if omniboxFocused.wrappedValue {
                         autocompleteList
@@ -340,6 +375,7 @@ private struct ActiveTabObservedView: View {
                 }
                 .padding(.vertical, 6)
                 .background(BrowserTheme.surface)
+                .environment(\.colorScheme, .dark)
             }
 
             // Hardware Keyboard Shortcuts (iPad Magic Keyboard / External Keyboards)
@@ -362,6 +398,7 @@ private struct ActiveTabObservedView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .preferredColorScheme(topChromeIsLight ? .light : .dark)
         .onChange(of: tab.url) { _, newURL in
             if !omniboxFocused.wrappedValue {
                 omniboxText = newURL?.absoluteString ?? ""
@@ -389,7 +426,11 @@ private struct ActiveTabObservedView: View {
                 } else if tab.url?.scheme == "https" {
                     Image(systemName: manager.settings.adBlockerEnabled ? "lock.shield.fill" : "lock.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(BrowserTheme.green)
+                        .foregroundStyle(
+                            (!useBottomOmnibox && topChromeIsLight)
+                                ? Color(red: 0x15 / 255.0, green: 0x80 / 255.0, blue: 0x3D / 255.0)
+                                : BrowserTheme.green
+                        )
                 } else if tab.url != nil {
                     Image(systemName: "info.circle")
                         .font(.caption.weight(.semibold))
@@ -404,8 +445,8 @@ private struct ActiveTabObservedView: View {
 
             TextField("Search \(manager.settings.searchEngine.displayName) or enter URL", text: $omniboxText)
                 .font(.system(.subheadline, design: .monospaced))
-                .foregroundStyle(BrowserTheme.text)
-                .tint(accent)
+                .foregroundStyle(useBottomOmnibox ? BrowserTheme.text : topChromeFG)
+                .tint(useBottomOmnibox ? accent : (topChromeIsLight ? Color.black : accent))
                 .focused(omniboxFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
@@ -422,7 +463,7 @@ private struct ActiveTabObservedView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(BrowserTheme.dim)
+                        .foregroundStyle(useBottomOmnibox ? BrowserTheme.dim : topChromeFG.opacity(0.65))
                 }
             } else if tab.url != nil {
                 Button {
@@ -430,23 +471,23 @@ private struct ActiveTabObservedView: View {
                 } label: {
                     Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                         .font(.caption.weight(.bold))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(useBottomOmnibox ? accent : (activeThemeColor != nil ? topChromeFG : accent))
                 }
                 .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(tab.isPrivate ? BrowserTheme.purple.opacity(0.14) : BrowserTheme.card)
+        .background(useBottomOmnibox ? (tab.isPrivate ? BrowserTheme.purple.opacity(0.14) : BrowserTheme.card) : topChromePillBg)
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(omniboxFocused.wrappedValue ? accent : BrowserTheme.border, lineWidth: 1)
+                .stroke(omniboxFocused.wrappedValue ? (topChromeIsLight && !useBottomOmnibox ? Color.black.opacity(0.45) : accent) : (useBottomOmnibox ? BrowserTheme.border : topChromeBorder), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 7)
-        .background(BrowserTheme.surface)
+        .background(useBottomOmnibox ? BrowserTheme.surface : Color.clear)
     }
 
     @ViewBuilder
@@ -457,7 +498,9 @@ private struct ActiveTabObservedView: View {
                 .tint(accent)
                 .frame(height: 2)
         } else {
-            Rectangle().fill(BrowserTheme.border).frame(height: 1)
+            Rectangle()
+                .fill((!useBottomOmnibox && activeThemeColor != nil) ? topChromeBorder : BrowserTheme.border)
+                .frame(height: 1)
         }
     }
 
@@ -733,7 +776,7 @@ private struct ActiveTabObservedView: View {
             .padding(.trailing, 12)
         }
         .padding(.vertical, 6)
-        .background(BrowserTheme.surface)
+        .background(Color.clear)
     }
 
     private func navButton(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {

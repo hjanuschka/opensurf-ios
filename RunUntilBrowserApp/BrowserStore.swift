@@ -345,6 +345,61 @@ private final class WKTabNavDelegateProxy: NSObject, WKNavigationDelegate, WKUID
     }
 }
 
+public struct PageThemeColor: Equatable {
+    public let red: Double
+    public let green: Double
+    public let blue: Double
+
+    public var color: Color { Color(red: red, green: green, blue: blue) }
+
+    /// Relative perceptual luminance (ITU-R BT.601). True when dark foreground text is more legible.
+    public var isLight: Bool {
+        (0.299 * red + 0.587 * green + 0.114 * blue) > 0.60
+    }
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = min(max(red, 0), 1)
+        self.green = min(max(green, 0), 1)
+        self.blue = min(max(blue, 0), 1)
+    }
+
+    /// Parses CSS `#RGB`, `#RRGGBB`, `rgb(r, g, b)`, and `rgba(r, g, b, a)` strings.
+    public static func parseCSS(_ raw: String) -> PageThemeColor? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty else { return nil }
+
+        if s.hasPrefix("#") {
+            let hex = String(s.dropFirst())
+            if hex.count == 3, let v = Int(hex, radix: 16) {
+                let r = Double((v >> 8) & 0xF) / 15.0
+                let g = Double((v >> 4) & 0xF) / 15.0
+                let b = Double(v & 0xF) / 15.0
+                return PageThemeColor(red: r, green: g, blue: b)
+            }
+            if hex.count == 6, let v = Int(hex, radix: 16) {
+                let r = Double((v >> 16) & 0xFF) / 255.0
+                let g = Double((v >> 8) & 0xFF) / 255.0
+                let b = Double(v & 0xFF) / 255.0
+                return PageThemeColor(red: r, green: g, blue: b)
+            }
+        }
+
+        let pattern = #"rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+))?\s*\)"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)),
+              m.numberOfRanges >= 4 else { return nil }
+        let ns = s as NSString
+        guard let r = Double(ns.substring(with: m.range(at: 1))),
+              let g = Double(ns.substring(with: m.range(at: 2))),
+              let b = Double(ns.substring(with: m.range(at: 3))) else { return nil }
+        if m.numberOfRanges >= 5, m.range(at: 4).location != NSNotFound,
+           let a = Double(ns.substring(with: m.range(at: 4))), a < 0.25 {
+            return nil
+        }
+        return PageThemeColor(red: r / 255.0, green: g / 255.0, blue: b / 255.0)
+    }
+}
+
 // MARK: - Individual Browser Tab (Normal or Isolated Private — Blink CWKWebView or Apple WKWebView)
 @MainActor
 public final class BrowserTab: ObservableObject, Identifiable {
@@ -361,6 +416,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var isDesktopMode: Bool = false
     @Published public var isReaderMode: Bool = false
     @Published public var isDarkWebMode: Bool = false
+    @Published public var themeColor: PageThemeColor? = nil
     @Published public var thumbnail: UIImage?
     @Published public var lastError: String?
     @Published public var crashNotice: String?
@@ -629,17 +685,90 @@ public final class BrowserTab: ObservableObject, Identifiable {
         }
     }
 
+    public func extractThemeColor() {
+        guard !isPrivate, url != nil else {
+            themeColor = nil
+            return
+        }
+        let js = """
+        (() => {
+          const norm = (val) => {
+            if (!val) return null;
+            const d = document.createElement('div');
+            d.style.color = val;
+            d.style.display = 'none';
+            (document.body || document.documentElement).appendChild(d);
+            const c = getComputedStyle(d).color;
+            d.remove();
+            return c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent' ? c : null;
+          };
+          const metas = [...document.querySelectorAll('meta[name="theme-color" i]')];
+          for (const m of metas) {
+            const media = m.getAttribute('media');
+            if (!media || (window.matchMedia && window.matchMedia(media).matches)) {
+              const c = norm(m.getAttribute('content'));
+              if (c) return c;
+            }
+          }
+          const pts = [[Math.floor(window.innerWidth * 0.5), 10], [Math.floor(window.innerWidth * 0.5), 24], [18, 12]];
+          for (const [x, y] of pts) {
+            let el = document.elementFromPoint(x, y);
+            while (el && el !== document.documentElement) {
+              const bg = getComputedStyle(el).backgroundColor;
+              if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+                const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+                if (m) {
+                  const r = +m[1], g = +m[2], b = +m[3], a = m[4] === undefined ? 1 : +m[4];
+                  if (a >= 0.85) {
+                    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+                    const isPlainWhite = r > 242 && g > 242 && b > 242;
+                    if (!isPlainWhite || spread > 12) return bg;
+                  }
+                }
+              }
+              el = el.parentElement;
+            }
+          }
+          return '';
+        })()
+        """
+        let applyResult: (Any?) -> Void = { [weak self] val in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let s = val as? String, let parsed = PageThemeColor.parseCSS(s) {
+                    self.themeColor = parsed
+                } else {
+                    self.themeColor = nil
+                }
+            }
+        }
+        if let b = blinkWebView {
+            b.evaluateJavaScript(js) { val, _ in applyResult(val) }
+        } else if let w = wkWebView {
+            w.evaluateJavaScript(js) { val, _ in applyResult(val) }
+        }
+    }
+
     fileprivate func handleStart(url newURL: URL?) {
         isLoading = true
         isReaderMode = false
         lastError = nil
-        if let newURL { self.url = newURL }
+        if let newURL {
+            if newURL.host != self.url?.host {
+                themeColor = nil
+            }
+            self.url = newURL
+        }
     }
 
     fileprivate func handleCommit(url newURL: URL?) {
         if let newURL { self.url = newURL }
         canGoBack = blinkWebView?.canGoBack ?? wkWebView?.canGoBack ?? false
         canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self?.extractThemeColor()
+        }
     }
 
     fileprivate func handleFinish(url newURL: URL?, title newTitle: String?) {
@@ -652,6 +781,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
         self.title = resolvedTitle
         canGoBack = blinkWebView?.canGoBack ?? wkWebView?.canGoBack ?? false
         canGoForward = blinkWebView?.canGoForward ?? wkWebView?.canGoForward ?? false
+        extractThemeColor()
         if !isPrivate, let resolvedURL {
             onVisited?(resolvedURL, resolvedTitle)
         }
