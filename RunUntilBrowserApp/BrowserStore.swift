@@ -144,7 +144,9 @@ public struct BrowserSettings: Codable, Equatable {
     public var engine: BrowserEngineChoice = .blink
     public var searchEngine: EUSearchEngine = .duckduckgo
     public var blockThirdPartyCookies: Bool = true
+    public var adBlockerEnabled: Bool = true
     public var httpsFirst: Bool = true
+    public var bottomAddressBar: Bool = false
     public var developerToolsOptIn: Bool = false
     public var extensionsOptIn: Bool = false
     public var engineCompareSplitMode: Bool = false
@@ -154,7 +156,9 @@ public struct BrowserSettings: Codable, Equatable {
         engine: BrowserEngineChoice = .blink,
         searchEngine: EUSearchEngine = .duckduckgo,
         blockThirdPartyCookies: Bool = true,
+        adBlockerEnabled: Bool = true,
         httpsFirst: Bool = true,
+        bottomAddressBar: Bool = false,
         developerToolsOptIn: Bool = false,
         extensionsOptIn: Bool = false,
         engineCompareSplitMode: Bool = false,
@@ -163,7 +167,9 @@ public struct BrowserSettings: Codable, Equatable {
         self.engine = engine
         self.searchEngine = searchEngine
         self.blockThirdPartyCookies = blockThirdPartyCookies
+        self.adBlockerEnabled = adBlockerEnabled
         self.httpsFirst = httpsFirst
+        self.bottomAddressBar = bottomAddressBar
         self.developerToolsOptIn = developerToolsOptIn
         self.extensionsOptIn = extensionsOptIn
         self.engineCompareSplitMode = engineCompareSplitMode
@@ -171,7 +177,7 @@ public struct BrowserSettings: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case engine, searchEngine, blockThirdPartyCookies, httpsFirst
+        case engine, searchEngine, blockThirdPartyCookies, adBlockerEnabled, httpsFirst, bottomAddressBar
         case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode, iCloudSyncEnabled
     }
 
@@ -180,12 +186,34 @@ public struct BrowserSettings: Codable, Equatable {
         engine = try c.decodeIfPresent(BrowserEngineChoice.self, forKey: .engine) ?? .blink
         searchEngine = try c.decodeIfPresent(EUSearchEngine.self, forKey: .searchEngine) ?? .duckduckgo
         blockThirdPartyCookies = try c.decodeIfPresent(Bool.self, forKey: .blockThirdPartyCookies) ?? true
+        adBlockerEnabled = try c.decodeIfPresent(Bool.self, forKey: .adBlockerEnabled) ?? true
         httpsFirst = try c.decodeIfPresent(Bool.self, forKey: .httpsFirst) ?? true
+        bottomAddressBar = try c.decodeIfPresent(Bool.self, forKey: .bottomAddressBar) ?? false
         developerToolsOptIn = try c.decodeIfPresent(Bool.self, forKey: .developerToolsOptIn) ?? false
         extensionsOptIn = try c.decodeIfPresent(Bool.self, forKey: .extensionsOptIn) ?? false
         engineCompareSplitMode = try c.decodeIfPresent(Bool.self, forKey: .engineCompareSplitMode) ?? false
         iCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .iCloudSyncEnabled) ?? false
     }
+}
+
+public struct OmniboxSuggestion: Identifiable, Hashable {
+    public enum Kind: String, Hashable {
+        case bookmark = "BM"
+        case history = "HIST"
+        case directURL = "URL"
+        case search = "SEARCH"
+    }
+
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let urlString: String
+    public let kind: Kind
+}
+
+public struct PersistedTabEntry: Codable, Equatable {
+    public let urlString: String
+    public let title: String
 }
 
 public struct UserInstalledExtension: Identifiable, Hashable {
@@ -428,6 +456,12 @@ public final class BrowserTab: ObservableObject, Identifiable {
                     }
                 }
             }
+            if settings.adBlockerEnabled {
+                let ucc = cfg.userContentController
+                Task { @MainActor in
+                    RunUntilPrivacyShield.attachIfEnabled(true, to: ucc)
+                }
+            }
         } else {
             let cfg = WKWebViewConfiguration()
             cfg.websiteDataStore = isPrivate ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
@@ -651,6 +685,7 @@ public final class BrowserManager: ObservableObject {
     private static let bookmarksKey = "com.rununtil.browser.bookmarks.v1"
     private static let historyKey = "com.rununtil.browser.history.v1"
     private static let settingsKey = "com.rununtil.browser.settings.v1"
+    private static let sessionKey = "com.rununtil.browser.session.v1"
 
     @Published public var tabs: [BrowserTab] = []
     @Published public var activeTabID: UUID
@@ -815,7 +850,7 @@ public final class BrowserManager: ObservableObject {
         return dir
     }
 
-    public init() {
+    public init(restoreSession: Bool = false) {
         let loadedSettings: BrowserSettings = {
             if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
                let s = try? JSONDecoder().decode(BrowserSettings.self, from: data) {
@@ -842,15 +877,37 @@ public final class BrowserManager: ObservableObject {
 
         self.installedExtensions = Self.discoverUserExtensions()
         self.downloads = Self.discoverDownloads()
-        let first = BrowserTab(isPrivate: false, settings: loadedSettings)
-        self.tabs = [first]
-        self.activeTabID = first.id
-        wireTabCallbacks(first)
+
+        let hasLaunchURL = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--auto-url=") }
+        let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if restoreSession && !hasLaunchURL && !isRunningTests,
+           let data = UserDefaults.standard.data(forKey: Self.sessionKey),
+           let saved = try? JSONDecoder().decode([PersistedTabEntry].self, from: data),
+           !saved.isEmpty {
+            var restoredTabs: [BrowserTab] = []
+            for entry in saved.prefix(12) {
+                let t = BrowserTab(isPrivate: false, settings: loadedSettings)
+                t.title = entry.title
+                if let u = URL(string: entry.urlString) {
+                    t.load(u)
+                }
+                restoredTabs.append(t)
+            }
+            self.tabs = restoredTabs
+            self.activeTabID = restoredTabs[0].id
+            for t in restoredTabs { wireTabCallbacks(t) }
+        } else {
+            let first = BrowserTab(isPrivate: false, settings: loadedSettings)
+            self.tabs = [first]
+            self.activeTabID = first.id
+            wireTabCallbacks(first)
+        }
     }
 
     private func wireTabCallbacks(_ tab: BrowserTab) {
         tab.onVisited = { [weak self] url, title in
             self?.recordHistory(url: url, title: title)
+            self?.persistTabSession()
         }
         tab.onOpenInNewTab = { [weak self] url in
             self?.newTab(url: url, isPrivate: tab.isPrivate)
@@ -858,6 +915,78 @@ public final class BrowserManager: ObservableObject {
         tab.onDownloadFinished = { [weak self] in
             self?.refreshDownloads()
             self?.showToast("Download saved to Files")
+        }
+    }
+
+    /// Computes instant local omnibox autocomplete suggestions from Bookmarks, History, Direct URL & EU Search.
+    public func suggestions(for query: String) -> [OmniboxSuggestion] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let lower = q.lowercased()
+        var out: [OmniboxSuggestion] = []
+        var seen = Set<String>()
+
+        for bm in bookmarks where bm.title.lowercased().contains(lower) || bm.urlString.lowercased().contains(lower) {
+            if seen.insert(bm.urlString).inserted {
+                out.append(OmniboxSuggestion(
+                    id: "bm-\(bm.id.uuidString)",
+                    title: bm.title,
+                    subtitle: bm.urlString,
+                    urlString: bm.urlString,
+                    kind: .bookmark
+                ))
+            }
+            if out.count >= 3 { break }
+        }
+
+        for h in history where h.title.lowercased().contains(lower) || h.urlString.lowercased().contains(lower) {
+            if seen.insert(h.urlString).inserted {
+                out.append(OmniboxSuggestion(
+                    id: "hist-\(h.id.uuidString)",
+                    title: h.title,
+                    subtitle: h.urlString,
+                    urlString: h.urlString,
+                    kind: .history
+                ))
+            }
+            if out.count >= 6 { break }
+        }
+
+        if let resolved = OmniboxResolver.resolve(q, engine: settings.searchEngine, httpsFirst: settings.httpsFirst) {
+            let s = resolved.absoluteString
+            let isDirect = !q.contains(" ") && (q.contains(".") || q.contains("://") || q.hasPrefix("localhost"))
+            if seen.insert(s).inserted {
+                out.append(OmniboxSuggestion(
+                    id: "resolve-\(s)",
+                    title: isDirect ? "Go to \(resolved.host ?? s)" : "Search \(settings.searchEngine.displayName) for “\(q)”",
+                    subtitle: s,
+                    urlString: s,
+                    kind: isDirect ? .directURL : .search
+                ))
+            }
+        }
+        return out
+    }
+
+    public func clearCookiesForCurrentSite() {
+        guard let host = focusedTab.url?.host else { return }
+        Task { @MainActor [weak self] in
+            let removed = await RunUntilPrivacyShield.clearCookies(forHost: host)
+            self?.showToast("Cleared \(removed) cookies for \(host)")
+        }
+    }
+
+    /// Saves ONLY non-private open tabs with valid HTTP(S) URLs. Private tabs are NEVER persisted.
+    public func persistTabSession() {
+        let entries: [PersistedTabEntry] = tabs.compactMap { t in
+            guard !t.isPrivate, let u = t.url,
+                  let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                return nil
+            }
+            return PersistedTabEntry(urlString: u.absoluteString, title: t.title.isEmpty ? (u.host ?? u.absoluteString) : t.title)
+        }
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: Self.sessionKey)
         }
     }
 

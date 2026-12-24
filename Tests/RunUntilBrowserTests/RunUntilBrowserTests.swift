@@ -203,4 +203,35 @@ final class RunUntilBrowserTests: XCTestCase {
         await manager.cloudSync.syncNow(enabled: true, localPayload: payload) { _, _, _, _, _, _ in }
         XCTAssertEqual(manager.cloudSync.state, .awaitingEntitlement)
     }
+
+    func testPrivacyShieldRulesOmniboxAutocompleteAndSessionPrivacy() throws {
+        // 1. Built-in Ad & Tracker Privacy Shield JSON parses cleanly with 32 rules
+        let rulesJSON = RunUntilPrivacyShield.encodedRulesJSON()
+        let parsed = try JSONSerialization.jsonObject(with: Data(rulesJSON.utf8)) as? [[String: Any]]
+        XCTAssertEqual(parsed?.count, RunUntilPrivacyShield.ruleCount)
+        XCTAssertGreaterThanOrEqual(RunUntilPrivacyShield.ruleCount, 30)
+
+        // 2. Per-host cookie matching is strict (subdomains match, suffix-collision domains do not)
+        XCTAssertTrue(RunUntilPrivacyShield.cookieMatches(".wikipedia.org", host: "en.wikipedia.org"))
+        XCTAssertTrue(RunUntilPrivacyShield.cookieMatches("example.com", host: "example.com"))
+        XCTAssertFalse(RunUntilPrivacyShield.cookieMatches("example.com", host: "notexample.com"))
+
+        // 3. Instant Omnibox Autocomplete surfaces bookmarks + direct URL + EU search
+        let manager = BrowserManager()
+        let bmMatches = manager.suggestions(for: "wiki")
+        XCTAssertTrue(bmMatches.contains(where: { $0.kind == .bookmark && $0.urlString.contains("wikipedia.org") }))
+        let urlMatches = manager.suggestions(for: "chromium.org")
+        XCTAssertTrue(urlMatches.contains(where: { $0.kind == .directURL && $0.urlString == "https://chromium.org" }))
+        let searchMatches = manager.suggestions(for: "blink engine ios")
+        XCTAssertTrue(searchMatches.contains(where: { $0.kind == .search }))
+
+        // 4. Tab Session persistence strictly excludes Private tabs
+        manager.activeTab.url = URL(string: "https://wpt.fyi/")
+        let priv = manager.newTab(isPrivate: true)
+        priv.url = URL(string: "https://private-only.example/")
+        manager.persistTabSession()
+        let savedData = try XCTUnwrap(UserDefaults.standard.data(forKey: "com.rununtil.browser.session.v1"))
+        let savedTabs = try JSONDecoder().decode([PersistedTabEntry].self, from: savedData)
+        XCTAssertEqual(savedTabs.map(\.urlString), ["https://wpt.fyi/"])
+    }
 }
