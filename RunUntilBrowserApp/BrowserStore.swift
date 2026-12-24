@@ -355,6 +355,7 @@ public struct PageThemeColor: Equatable {
     public let blue: Double
 
     public var color: Color { Color(red: red, green: green, blue: blue) }
+    public var uiColor: UIColor { UIColor(red: red, green: green, blue: blue, alpha: 1.0) }
 
     /// Relative perceptual luminance (ITU-R BT.601). True when dark foreground text is more legible.
     public var isLight: Bool {
@@ -789,6 +790,41 @@ public final class BrowserTab: ObservableObject, Identifiable {
         } else if delta < -18 {
             if isChromeCollapsed { isChromeCollapsed = false }
             lastScrollY = y
+        }
+    }
+
+    /// Smooth 60fps Blink-native requestAnimationFrame scroll (used by --demo-scroll-tour).
+    public func smoothScroll(fromY startY: CGFloat, toY targetY: CGFloat, duration: TimeInterval) async {
+        let durMs = max(200, Int(duration * 1000))
+        let js = """
+        (() => {
+          const startY = window.scrollY || document.documentElement.scrollTop || 0;
+          const maxY = Math.max(0, (document.documentElement.scrollHeight || document.body.scrollHeight || 0) - window.innerHeight);
+          const endY = Math.min(Math.max(0, \(Int(targetY))), maxY);
+          const dur = \(durMs);
+          const t0 = performance.now();
+          function tick(now) {
+            const p = Math.min(1, (now - t0) / dur);
+            const eased = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+            window.scrollTo(0, startY + (endY - startY) * eased);
+            if (p < 1) requestAnimationFrame(tick);
+          }
+          requestAnimationFrame(tick);
+          return endY;
+        })()
+        """
+        blinkWebView?.evaluateJavaScript(js, completionHandler: nil)
+        wkWebView?.evaluateJavaScript(js, completionHandler: nil)
+
+        // Mirror scroll progress to Safari-style top-chrome collapse while rAF animates in Blink
+        let polls = max(1, Int(duration * 20.0))
+        let stepNs = UInt64((duration / Double(polls)) * 1_000_000_000)
+        for i in 1...polls {
+            let p = Double(i) / Double(polls)
+            let eased = p < 0.5 ? 4 * p * p * p : 1 - pow(-2 * p + 2, 3) / 2
+            let estY = startY + (targetY - startY) * CGFloat(eased)
+            updateScrollCollapse(offsetY: estY, contentHeight: 3000, boundsHeight: 700)
+            try? await Task.sleep(nanoseconds: stepNs)
         }
     }
 

@@ -90,6 +90,23 @@ public struct RunUntilBrowserRootView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showSettingsSheet = true }
                 } else if arg == "--open-inspector" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { showSiteInspectorSheet = true }
+                } else if arg == "--demo-scroll-tour" {
+                    Task { @MainActor in
+                        let tour: [(String, CGFloat, UInt64)] = [
+                            ("https://news.ycombinator.com", 950, 3_600_000_000),
+                            ("https://www.krone.at", 1250, 5_000_000_000),
+                            ("https://kurier.at", 1200, 5_000_000_000),
+                        ]
+                        for (site, dist, loadWait) in tour {
+                            omniboxText = site
+                            manager.navigate(input: site)
+                            try? await Task.sleep(nanoseconds: loadWait)
+                            await manager.activeTab.smoothScroll(fromY: 0, toY: dist, duration: 2.6)
+                            try? await Task.sleep(nanoseconds: 750_000_000)
+                            await manager.activeTab.smoothScroll(fromY: dist, toY: 0, duration: 2.0)
+                            try? await Task.sleep(nanoseconds: 900_000_000)
+                        }
+                    }
                 }
             }
         }
@@ -215,6 +232,7 @@ private struct ActiveTabObservedView: View {
                         } else {
                             omniboxBar
                         }
+                        progressDivider
                     } else if hSizeClass != .regular {
                         // Keep a 1pt anchor so the iOS status bar safe area still receives the dynamic theme-color tint.
                         Color.clear.frame(height: 1)
@@ -224,11 +242,8 @@ private struct ActiveTabObservedView: View {
                 .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
                 .animation(.easeInOut(duration: 0.20), value: showCollapsedTopBar)
 
-                if !useBottomOmnibox {
-                    progressDivider
-                    if omniboxFocused.wrappedValue {
-                        autocompleteList
-                    }
+                if !useBottomOmnibox && omniboxFocused.wrappedValue {
+                    autocompleteList
                 }
 
                 // Process-isolated crash banner if WebContent ever terminates
@@ -576,11 +591,11 @@ private struct ActiveTabObservedView: View {
         if tab.isLoading {
             ProgressView(value: max(0.08, min(tab.estimatedProgress, 1.0)))
                 .progressViewStyle(.linear)
-                .tint(accent)
+                .tint((!useBottomOmnibox && activeThemeColor != nil) ? topChromeFG : accent)
                 .frame(height: 2)
-        } else {
+        } else if useBottomOmnibox || activeThemeColor == nil {
             Rectangle()
-                .fill((!useBottomOmnibox && activeThemeColor != nil) ? topChromeBorder : BrowserTheme.border)
+                .fill(BrowserTheme.border)
                 .frame(height: 1)
         }
     }
