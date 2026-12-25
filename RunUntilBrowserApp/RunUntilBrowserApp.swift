@@ -107,6 +107,37 @@ public struct RunUntilBrowserRootView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showSettingsSheet = true }
                 } else if arg == "--open-inspector" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { showSiteInspectorSheet = true }
+                } else if arg == "--demo-start" {
+                    let fresh = manager.newTab(isPrivate: false)
+                    manager.tabs = [fresh]
+                    manager.activeTabID = fresh.id
+                    omniboxText = ""
+                } else if arg == "--demo-tab-groups" {
+                    Task { @MainActor in
+                        let t1 = manager.activeTab
+                        t1.load(URL(string: "https://en.wikipedia.org/wiki/Vienna")!)
+                        let t2 = manager.newTab(url: URL(string: "https://wpt.fyi/")!, isPrivate: false)
+                        let t3 = manager.newTab(url: URL(string: "https://developer.mozilla.org/")!, isPrivate: false)
+                        manager.tabGroups.removeAll()
+                        let g1 = manager.createTabGroup(name: "Research", color: .teal, assigning: t1)
+                        manager.assignTab(t2, toGroup: g1.id)
+                        _ = manager.createTabGroup(name: "Docs", color: .blue, assigning: t3)
+                        manager.activeTabID = t1.id
+                        try? await Task.sleep(nanoseconds: 3_600_000_000)
+                        for t in manager.tabs { t.captureThumbnail() }
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                        showTabsSheet = true
+                    }
+                } else if arg == "--demo-offline" {
+                    Task { @MainActor in
+                        let t1 = manager.activeTab
+                        t1.load(URL(string: "https://en.wikipedia.org/wiki/Vienna")!)
+                        try? await Task.sleep(nanoseconds: 3_600_000_000)
+                        manager.saveCurrentPageOffline { _ in
+                            librarySegment = 1
+                            showLibrarySheet = true
+                        }
+                    }
                 } else if arg == "--demo-scroll-tour" {
                     Task { @MainActor in
                         let tour: [(String, CGFloat, UInt64)] = [
