@@ -492,192 +492,81 @@ private struct ActiveTabObservedView: View {
                         }
 
                         // Bottom Browser Navigation Bar
-                        Rectangle().fill(BrowserTheme.border).frame(height: 1)
-                        HStack(spacing: 0) {
-                            navButton("chevron.backward", enabled: tab.canGoBack) { manager.goBackActive() }
-                            navButton("chevron.forward", enabled: tab.canGoForward) { manager.goForwardActive() }
+                        // Bottom Browser Navigation Bar (hidden on iPhone Duo Cover — controls move into Safari-style right column so the page runs edge-to-edge!)
+                        if !verticalLayout.isDuoTrailingDock {
+                            Rectangle().fill(BrowserTheme.border).frame(height: 1)
+                            HStack(spacing: 0) {
+                                navButton("chevron.backward", enabled: tab.canGoBack) { manager.goBackActive() }
+                                navButton("chevron.forward", enabled: tab.canGoForward) { manager.goForwardActive() }
 
-                            // Share
-                            navButton("square.and.arrow.up", enabled: tab.url != nil) {
-                                if let u = tab.url { shareURL = u }
-                            }
+                                // Share
+                                navButton("square.and.arrow.up", enabled: tab.url != nil) {
+                                    if let u = tab.url { shareURL = u }
+                                }
 
-                            // Bookmarks & History
-                            navButton("book", enabled: true) {
-                                showLibrarySheet = true
-                            }
+                                // Bookmarks & History
+                                navButton("book", enabled: true) {
+                                    showLibrarySheet = true
+                                }
 
-                            // Tab Switcher Pill
-                            Button {
-                                tab.captureThumbnail()
-                                showTabsSheet = true
-                            } label: {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(accent, lineWidth: 1.5)
-                                        .frame(width: 24, height: 24)
-                                    Text("\(manager.tabs.count)")
-                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(accent)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                            }
-                            .accessibilityLabel("Tabs (\(manager.tabs.count))")
-
-                            // Overflow Menu
-                            Menu {
-                                if tab.url != nil {
-                                    Button {
-                                        manager.toggleCurrentBookmark()
-                                    } label: {
-                                        Label(
-                                            manager.isBookmarked(tab.url) ? "Remove Bookmark" : "Add Bookmark",
-                                            systemImage: manager.isBookmarked(tab.url) ? "star.slash" : "star"
-                                        )
-                                    }
-                                    Button {
-                                        tab.presentFindInPage()
-                                    } label: {
-                                        Label("Find in Page", systemImage: "magnifyingglass")
-                                    }
-                                    Button {
-                                        tab.toggleDesktopMode()
-                                    } label: {
-                                        Label(
-                                            tab.isDesktopMode ? "Request Mobile Site" : "Request Desktop Site",
-                                            systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer"
-                                        )
-                                    }
-                                    Button {
-                                        tab.toggleReaderMode()
-                                    } label: {
-                                        Label(
-                                            tab.isReaderMode ? "Exit Reader Mode" : "Reader Mode",
-                                            systemImage: "doc.plaintext"
-                                        )
-                                    }
-                                    Button {
-                                        tab.toggleDarkWebMode()
-                                    } label: {
-                                        Label(
-                                            tab.isDarkWebMode ? "Disable Dark Web" : "Dark Web Mode",
-                                            systemImage: tab.isDarkWebMode ? "sun.max" : "moon.fill"
-                                        )
-                                    }
-                                    Button {
-                                        manager.saveCurrentPageAsPDF()
-                                    } label: {
-                                        Label("Save Page as PDF", systemImage: "doc.richtext")
-                                    }
-                                    Button {
-                                        manager.saveCurrentPageOffline()
-                                    } label: {
-                                        Label("Save Offline (Reading List)", systemImage: "arrow.down.doc")
-                                    }
-                                    Button {
-                                        onRequestTranslate()
-                                    } label: {
-                                        Label("Translate Page (On-Device)", systemImage: "translate")
-                                    }
-                                    Button {
-                                        tab.printCurrentPage()
-                                    } label: {
-                                        Label("Print Page…", systemImage: "printer")
-                                    }
-                                    Divider()
-                                }
+                                // Tab Switcher Pill
                                 Button {
-                                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                                        if verticalLayout.isVisible {
-                                            manager.settings.verticalTabsMode = .off
-                                        } else {
-                                            manager.settings.verticalTabsMode = totalWindowWidth >= 455 ? .auto : .always
-                                            manager.settings.verticalTabsPreference = .expanded
-                                        }
-                                    }
+                                    tab.captureThumbnail()
+                                    showTabsSheet = true
                                 } label: {
-                                    Label(
-                                        verticalLayout.isVisible ? "Hide Vertical Tabs" : "Show Vertical Tabs",
-                                        systemImage: "sidebar.left"
-                                    )
-                                }
-                                if showLeftSidebar {
-                                    Button {
-                                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                                            manager.settings.verticalTabsPreference = verticalLayout.isExpanded ? .compact : .expanded
-                                        }
-                                    } label: {
-                                        Label(
-                                            verticalLayout.isExpanded ? "Compact Tab Rail" : "Expand Vertical Tabs",
-                                            systemImage: verticalLayout.isExpanded ? "arrow.right.to.line.compact" : "arrow.left.to.line.compact"
-                                        )
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(accent, lineWidth: 1.5)
+                                            .frame(width: 24, height: 24)
+                                        Text("\(manager.tabs.count)")
+                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(accent)
                                     }
-                                }
-                                if !manager.recentlyClosedTabs.isEmpty {
-                                    Button {
-                                        if let reopened = manager.reopenLastClosedTab() {
-                                            omniboxText = reopened.url?.absoluteString ?? ""
-                                        }
-                                    } label: {
-                                        Label("Reopen Closed Tab", systemImage: "arrow.uturn.backward")
-                                    }
-                                }
-                                Button {
-                                    _ = manager.newTab(isPrivate: false)
-                                    omniboxText = ""
-                                } label: {
-                                    Label("New Tab", systemImage: "plus.square")
-                                }
-                                Button {
-                                    _ = manager.newTab(isPrivate: true)
-                                    omniboxText = ""
-                                } label: {
-                                    Label("New Private Tab", systemImage: "eye.slash")
-                                }
-                                Divider()
-                                if manager.settings.developerToolsOptIn {
-                                    Button {
-                                        showDevToolsSheet = true
-                                    } label: {
-                                        Label("On-Device DevTools (CDP)", systemImage: "terminal")
-                                    }
-                                }
-                                Button {
-                                    showSettingsSheet = true
-                                } label: {
-                                    Label("Settings & Privacy", systemImage: "gearshape")
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(BrowserTheme.text)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
-                            }
-                            .accessibilityLabel("Browser Menu")
-                        }
-                        .frame(height: 36)
-                        .padding(.vertical, 6)
-                        .background(BrowserTheme.surface.ignoresSafeArea(edges: showLeftSidebar ? [.bottom, .trailing] : (verticalLayout.isDuoTrailingDock ? [.bottom, .leading] : [.bottom, .horizontal])))
-                        .environment(\.colorScheme, .dark)
-                        .gesture(
-                            DragGesture(minimumDistance: 28, coordinateSpace: .local)
-                                .onEnded { value in
-                                    guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
-                                    if value.translation.width < -36 {
-                                        _ = manager.switchTab(offset: 1)
-                                    } else if value.translation.width > 36 {
-                                        _ = manager.switchTab(offset: -1)
-                                    }
                                 }
-                        )
+                                .accessibilityLabel("Tabs (\(manager.tabs.count))")
+
+                                // Overflow Menu
+                                Menu {
+                                    browserOverflowMenuContent(
+                                        verticalLayout: verticalLayout,
+                                        showLeftSidebar: showLeftSidebar,
+                                        totalWindowWidth: totalWindowWidth
+                                    )
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(BrowserTheme.text)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                }
+                                .accessibilityLabel("Browser Menu")
+                            }
+                            .frame(height: 36)
+                            .padding(.vertical, 6)
+                            .background(BrowserTheme.surface.ignoresSafeArea(edges: showLeftSidebar ? [.bottom, .trailing] : [.bottom, .horizontal]))
+                            .environment(\.colorScheme, .dark)
+                            .gesture(
+                                DragGesture(minimumDistance: 28, coordinateSpace: .local)
+                                    .onEnded { value in
+                                        guard abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                                        if value.translation.width < -36 {
+                                            _ = manager.switchTab(offset: 1)
+                                        } else if value.translation.width > 36 {
+                                            _ = manager.switchTab(offset: -1)
+                                        }
+                                    }
+                            )
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(edges: verticalLayout.isDuoTrailingDock ? [.bottom] : [])
 
                         if case .duoTrailingDock(let dockWidth) = verticalLayout {
                             DuoRightVerticalTabsDock(
                                 manager: manager,
+                                activeTab: tab,
                                 dockWidth: dockWidth,
                                 topSafeInset: measuredSafeInsets.top,
                                 isLightBackdrop: topChromeIsLight,
@@ -690,11 +579,22 @@ private struct ActiveTabObservedView: View {
                                     _ = manager.newTab(isPrivate: isPrivate)
                                     omniboxText = ""
                                 },
+                                onOpenLibrary: {
+                                    showLibrarySheet = true
+                                },
                                 onOpenAllTabs: {
                                     tab.captureThumbnail()
                                     showTabsSheet = true
+                                },
+                                menuContent: {
+                                    browserOverflowMenuContent(
+                                        verticalLayout: verticalLayout,
+                                        showLeftSidebar: showLeftSidebar,
+                                        totalWindowWidth: totalWindowWidth
+                                    )
                                 }
                             )
+                            .ignoresSafeArea(edges: [.bottom])
                             .transition(.move(edge: .trailing))
                         }
                     }
@@ -819,6 +719,142 @@ private struct ActiveTabObservedView: View {
         }
         .onChange(of: manager.focusedSplitPane) { _, _ in
             omniboxText = manager.focusedTab.url?.absoluteString ?? ""
+        }
+    }
+
+    @ViewBuilder
+    private func browserOverflowMenuContent(
+        verticalLayout: VerticalTabsLayout,
+        showLeftSidebar: Bool,
+        totalWindowWidth: CGFloat
+    ) -> some View {
+        if tab.url != nil {
+            Button {
+                manager.toggleCurrentBookmark()
+            } label: {
+                Label(
+                    manager.isBookmarked(tab.url) ? "Remove Bookmark" : "Add Bookmark",
+                    systemImage: manager.isBookmarked(tab.url) ? "star.slash" : "star"
+                )
+            }
+            if let u = tab.url {
+                Button {
+                    shareURL = u
+                } label: {
+                    Label("Share Page…", systemImage: "square.and.arrow.up")
+                }
+            }
+            Button {
+                tab.presentFindInPage()
+            } label: {
+                Label("Find in Page", systemImage: "magnifyingglass")
+            }
+            Button {
+                tab.toggleDesktopMode()
+            } label: {
+                Label(
+                    tab.isDesktopMode ? "Request Mobile Site" : "Request Desktop Site",
+                    systemImage: tab.isDesktopMode ? "iphone" : "desktopcomputer"
+                )
+            }
+            Button {
+                tab.toggleReaderMode()
+            } label: {
+                Label(
+                    tab.isReaderMode ? "Exit Reader Mode" : "Reader Mode",
+                    systemImage: "doc.plaintext"
+                )
+            }
+            Button {
+                tab.toggleDarkWebMode()
+            } label: {
+                Label(
+                    tab.isDarkWebMode ? "Disable Dark Web" : "Dark Web Mode",
+                    systemImage: tab.isDarkWebMode ? "sun.max" : "moon.fill"
+                )
+            }
+            Button {
+                manager.saveCurrentPageAsPDF()
+            } label: {
+                Label("Save Page as PDF", systemImage: "doc.richtext")
+            }
+            Button {
+                manager.saveCurrentPageOffline()
+            } label: {
+                Label("Save Offline (Reading List)", systemImage: "arrow.down.doc")
+            }
+            Button {
+                onRequestTranslate()
+            } label: {
+                Label("Translate Page (On-Device)", systemImage: "translate")
+            }
+            Button {
+                tab.printCurrentPage()
+            } label: {
+                Label("Print Page…", systemImage: "printer")
+            }
+            Divider()
+        }
+        Button {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                if verticalLayout.isVisible {
+                    manager.settings.verticalTabsMode = .off
+                } else {
+                    manager.settings.verticalTabsMode = totalWindowWidth >= 455 ? .auto : .always
+                    manager.settings.verticalTabsPreference = .expanded
+                }
+            }
+        } label: {
+            Label(
+                verticalLayout.isVisible ? "Hide Side Rail / Vertical Tabs" : "Show Side Rail / Vertical Tabs",
+                systemImage: "sidebar.left"
+            )
+        }
+        if showLeftSidebar {
+            Button {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    manager.settings.verticalTabsPreference = verticalLayout.isExpanded ? .compact : .expanded
+                }
+            } label: {
+                Label(
+                    verticalLayout.isExpanded ? "Compact Tab Rail" : "Expand Vertical Tabs",
+                    systemImage: verticalLayout.isExpanded ? "arrow.right.to.line.compact" : "arrow.left.to.line.compact"
+                )
+            }
+        }
+        if !manager.recentlyClosedTabs.isEmpty {
+            Button {
+                if let reopened = manager.reopenLastClosedTab() {
+                    omniboxText = reopened.url?.absoluteString ?? ""
+                }
+            } label: {
+                Label("Reopen Closed Tab", systemImage: "arrow.uturn.backward")
+            }
+        }
+        Button {
+            _ = manager.newTab(isPrivate: false)
+            omniboxText = ""
+        } label: {
+            Label("New Tab", systemImage: "plus.square")
+        }
+        Button {
+            _ = manager.newTab(isPrivate: true)
+            omniboxText = ""
+        } label: {
+            Label("New Private Tab", systemImage: "eye.slash")
+        }
+        Divider()
+        if manager.settings.developerToolsOptIn {
+            Button {
+                showDevToolsSheet = true
+            } label: {
+                Label("On-Device DevTools (CDP)", systemImage: "terminal")
+            }
+        }
+        Button {
+            showSettingsSheet = true
+        } label: {
+            Label("Settings & Privacy", systemImage: "gearshape")
         }
     }
 
@@ -3103,295 +3139,268 @@ private struct VerticalTabRailItem: View {
     }
 }
 
-// MARK: - iPhone Duo Right-Side Smart Vertical Tabs Dock (Directly Below Clock + Wi-Fi Ring!)
-private struct DuoRightVerticalTabsDock: View {
+// MARK: - iPhone Duo Safari-Style Right Control & Quick-Tab Rail (Edge-to-Edge Page, Zero Bottom Bar)
+private struct DuoRightVerticalTabsDock<MenuContent: View>: View {
     @ObservedObject var manager: BrowserManager
+    @ObservedObject var activeTab: BrowserTab
     let dockWidth: CGFloat
     let topSafeInset: CGFloat
     let isLightBackdrop: Bool
     let hasThemeColor: Bool
     let onSelectTab: (BrowserTab) -> Void
     let onNewTab: (Bool) -> Void
+    let onOpenLibrary: () -> Void
     let onOpenAllTabs: () -> Void
+    @ViewBuilder let menuContent: () -> MenuContent
 
-    private var ungroupedTabs: [BrowserTab] {
-        let validGroupIDs = Set(manager.tabGroups.map(\.id))
-        return manager.tabs.filter { t in
-            guard let gid = t.groupID else { return true }
-            return !validGroupIDs.contains(gid)
+    private var orderedTabs: [BrowserTab] {
+        // Group tabs together by TabGroup order, then ungrouped tabs, so the quick-tab icons stay visually organized
+        var result: [BrowserTab] = []
+        var seen = Set<UUID>()
+        for g in manager.tabGroups {
+            for t in manager.tabs where t.groupID == g.id {
+                result.append(t)
+                seen.insert(t.id)
+            }
         }
+        for t in manager.tabs where !seen.contains(t.id) {
+            result.append(t)
+        }
+        return result
     }
 
-    private var separatorColor: Color {
-        isLightBackdrop ? Color.black.opacity(0.10) : Color.white.opacity(0.14)
+    private func groupColor(for tab: BrowserTab) -> Color? {
+        guard let gid = tab.groupID else { return nil }
+        return manager.tabGroups.first(where: { $0.id == gid })?.color.color
     }
 
-    private var dockTintBg: Color {
+    private var pillSurface: Color {
         if isLightBackdrop {
-            return Color.black.opacity(0.035)
+            return Color.white.opacity(0.90)
         } else if hasThemeColor {
-            return Color.black.opacity(0.24)
+            return Color.black.opacity(0.36)
         } else {
-            return BrowserTheme.surface
+            return BrowserTheme.card.opacity(0.94)
         }
     }
 
-    private var subtleLabelColor: Color {
-        isLightBackdrop ? Color(red: 0.28, green: 0.30, blue: 0.34) : Color.white.opacity(0.72)
+    private var pillBorder: Color {
+        isLightBackdrop ? Color.black.opacity(0.09) : Color.white.opacity(0.18)
+    }
+
+    private var iconFG: Color {
+        isLightBackdrop ? Color(red: 0.12, green: 0.14, blue: 0.18) : Color.white
+    }
+
+    private var iconDisabledFG: Color {
+        isLightBackdrop ? Color.black.opacity(0.24) : Color.white.opacity(0.28)
+    }
+
+    private var shadowColor: Color {
+        Color.black.opacity(isLightBackdrop ? 0.08 : 0.28)
+    }
+
+    private func circleControl(
+        _ symbol: String,
+        enabled: Bool = true,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(enabled ? iconFG : iconDisabledFG)
+                .frame(width: 32, height: 32)
+                .background(pillSurface)
+                .overlay(Circle().stroke(pillBorder, lineWidth: 0.85))
+                .clipShape(Circle())
+                .shadow(color: shadowColor, radius: 5, y: 2)
+        }
+        .disabled(!enabled)
+        .accessibilityLabel(accessibilityLabel)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Reserve exact clearance for iPhone Duo's camera cutout + 09:41 clock + circular battery/Wi-Fi ring
+            // Leave Apple's 09:41 clock + circular battery/Wi-Fi ring completely clean & untouched
             Color.clear
-                .frame(height: max(120, 166 - topSafeInset))
+                .frame(height: max(124, 162 - topSafeInset))
                 .allowsHitTesting(false)
 
-            // Subtle divider separating the system status-bar zone from the interactive Vertical Tabs dock
-            Rectangle()
-                .fill(separatorColor)
-                .frame(height: 1)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 6)
-
-            // Always-on Vertical Tabs list right inside the unused right-side strip
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 7) {
-                    ForEach(manager.tabGroups) { group in
-                        let groupTabs = manager.tabs.filter { $0.groupID == group.id }
-                        if !groupTabs.isEmpty {
-                            VStack(spacing: 5) {
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        manager.toggleTabGroupCollapse(group.id)
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(group.color.color)
-                                            .frame(width: 6, height: 6)
-                                        Text(group.name.prefix(4).uppercased())
-                                            .font(.system(size: 8.5, weight: .black, design: .monospaced))
-                                            .foregroundStyle(isLightBackdrop ? Color(red: 0.10, green: 0.12, blue: 0.16) : group.color.color)
-                                            .lineLimit(1)
-                                            .fixedSize()
-                                        Spacer(minLength: 0)
-                                        Image(systemName: group.isCollapsed ? "chevron.right" : "chevron.down")
-                                            .font(.system(size: 7.5, weight: .bold))
-                                            .foregroundStyle(subtleLabelColor)
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3.5)
-                                    .background(group.color.color.opacity(isLightBackdrop ? 0.16 : 0.18))
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-
-                                if !group.isCollapsed {
-                                    ForEach(groupTabs) { t in
-                                        DuoDockTabTile(
-                                            manager: manager,
-                                            tab: t,
-                                            groupColor: group.color.color,
-                                            isActive: t.id == manager.activeTabID,
-                                            isLightBackdrop: isLightBackdrop,
-                                            onSelect: { onSelectTab(t) },
-                                            onClose: { manager.closeTab(t) }
-                                        )
-                                    }
-                                }
-                            }
-                            .padding(4)
-                            .background(group.color.color.opacity(isLightBackdrop ? 0.08 : 0.10))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(group.color.color.opacity(isLightBackdrop ? 0.34 : 0.32), lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
+            // Safari-style floating circular navigation controls (replaces the bottom bar!)
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    circleControl("chevron.backward", enabled: activeTab.canGoBack, accessibilityLabel: "Back") {
+                        manager.goBackActive()
                     }
+                    circleControl("chevron.forward", enabled: activeTab.canGoForward, accessibilityLabel: "Forward") {
+                        manager.goForwardActive()
+                    }
+                }
+                HStack(spacing: 6) {
+                    circleControl("book", enabled: true, accessibilityLabel: "Bookmarks & Library", action: onOpenLibrary)
+                    Menu {
+                        menuContent()
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(iconFG)
+                            .frame(width: 32, height: 32)
+                            .background(pillSurface)
+                            .overlay(Circle().stroke(pillBorder, lineWidth: 0.85))
+                            .clipShape(Circle())
+                            .shadow(color: shadowColor, radius: 5, y: 2)
+                    }
+                    .accessibilityLabel("Browser Menu")
+                }
+            }
+            .padding(.top, 2)
 
-                    ForEach(ungroupedTabs) { t in
-                        DuoDockTabTile(
+            // Clean, airy icon-only Quick-Tab pills (1 tap to jump tabs, subtle group-color dot, zero cramped text boxes)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 10) {
+                    ForEach(orderedTabs) { t in
+                        DuoQuickTabIcon(
                             manager: manager,
                             tab: t,
-                            groupColor: nil,
+                            groupColor: groupColor(for: t),
                             isActive: t.id == manager.activeTabID,
                             isLightBackdrop: isLightBackdrop,
+                            pillSurface: pillSurface,
+                            pillBorder: pillBorder,
+                            shadowColor: shadowColor,
                             onSelect: { onSelectTab(t) },
                             onClose: { manager.closeTab(t) }
                         )
                     }
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(dockTintBg)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(separatorColor)
-                    .frame(width: 1)
-            }
 
-            // Bottom thumb-reach dock aligned to the exact pixel with the dark bottom navigation bar
+            // Safari-style bottom-right floating capsule (+ New Tab & All Tabs switcher) right under right thumb
             VStack(spacing: 0) {
-                Rectangle().fill(BrowserTheme.border).frame(height: 1)
-                HStack(spacing: 6) {
+                Button {
+                    onNewTab(false)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isLightBackdrop ? Color(red: 0.10, green: 0.12, blue: 0.16) : BrowserTheme.amber)
+                        .frame(width: 48, height: 42)
+                }
+                .accessibilityLabel("New Tab")
+                .contextMenu {
                     Button {
                         onNewTab(false)
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(BrowserTheme.bg)
-                            .frame(width: 33, height: 32)
-                            .background(BrowserTheme.amber)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Label("New Tab", systemImage: "plus")
                     }
-                    .accessibilityLabel("New Tab")
-
                     Button {
                         onNewTab(true)
                     } label: {
-                        Image(systemName: "eye.slash")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(BrowserTheme.purple)
-                            .frame(width: 33, height: 32)
-                            .background(BrowserTheme.purple.opacity(0.16))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(BrowserTheme.purple.opacity(0.38), lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Label("New Private Tab", systemImage: "eye.slash")
                     }
-                    .accessibilityLabel("New Private Tab")
                 }
-                .frame(height: 36)
-                .padding(.vertical, 6)
-            }
-            .frame(maxWidth: .infinity)
-            .background(BrowserTheme.surface.ignoresSafeArea(edges: [.bottom, .trailing]))
-            .overlay(alignment: .leading) {
+
                 Rectangle()
-                    .fill(BrowserTheme.border)
-                    .frame(width: 1)
+                    .fill(pillBorder)
+                    .frame(width: 28, height: 0.85)
+
+                Button(action: onOpenAllTabs) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5.5)
+                            .stroke(iconFG, lineWidth: 1.5)
+                            .frame(width: 22, height: 22)
+                        Text("\(manager.tabs.count)")
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(iconFG)
+                    }
+                    .frame(width: 48, height: 42)
+                }
+                .accessibilityLabel("All Tabs (\(manager.tabs.count))")
             }
-            .environment(\.colorScheme, .dark)
+            .background(pillSurface)
+            .overlay(Capsule().stroke(pillBorder, lineWidth: 0.9))
+            .clipShape(Capsule())
+            .shadow(color: shadowColor, radius: 10, y: 3)
+            .padding(.bottom, 22)
         }
         .frame(width: dockWidth)
     }
 }
 
-private struct DuoDockTabTile: View {
+private struct DuoQuickTabIcon: View {
     @ObservedObject var manager: BrowserManager
     @ObservedObject var tab: BrowserTab
     let groupColor: Color?
     let isActive: Bool
     let isLightBackdrop: Bool
+    let pillSurface: Color
+    let pillBorder: Color
+    let shadowColor: Color
     let onSelect: () -> Void
     let onClose: () -> Void
 
-    private var shortTitle: String {
-        if tab.isPrivate && tab.url == nil { return "Private" }
-        guard let host = tab.url?.host?.lowercased() else { return "Start" }
-        if host.contains("wikipedia") {
-            let t = tab.title.replacingOccurrences(of: " - Wikipedia", with: "")
-            return t.isEmpty ? "Wiki" : t
-        }
-        if host.contains("ycombinator") { return "HN" }
-        if host.contains("mozilla") { return "MDN" }
-        if host.contains("wpt.fyi") { return "WPT" }
-        if host.contains("kurier.at") { return "Kurier" }
-        if host.contains("krone.at") { return "Krone" }
-        var clean = host
-        for p in ["www.", "m.", "en.", "de."] where clean.hasPrefix(p) {
-            clean = String(clean.dropFirst(p.count))
-        }
-        return clean.components(separatedBy: ".").first?.capitalized ?? "Tab"
-    }
-
     var body: some View {
         let accent = groupColor ?? (tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber)
-        let cardBg: Color = {
-            if isLightBackdrop {
-                return isActive ? Color.white : Color.white.opacity(0.76)
-            } else {
-                return isActive ? BrowserTheme.card : Color.black.opacity(0.34)
-            }
+        let tileBg: Color = {
+            if tab.isPrivate { return BrowserTheme.purple.opacity(isLightBackdrop ? 0.16 : 0.28) }
+            if isActive, let tc = tab.themeColor { return tc.color }
+            return pillSurface
         }()
-        let titleColor: Color = isLightBackdrop
-            ? Color(red: 0.08, green: 0.09, blue: 0.12)
-            : Color.white.opacity(isActive ? 1.0 : 0.85)
-        let badgeBg: Color = {
-            if tab.isPrivate { return BrowserTheme.purple.opacity(0.22) }
-            if let tc = tab.themeColor { return tc.color }
-            return accent.opacity(isLightBackdrop ? 0.20 : 0.24)
-        }()
-        let badgeFG: Color = {
+        let tileFG: Color = {
             if tab.isPrivate { return BrowserTheme.purple }
-            if let tc = tab.themeColor { return tc.isLight ? Color(red: 0.08, green: 0.08, blue: 0.1) : .white }
-            return isLightBackdrop ? Color(red: 0.10, green: 0.12, blue: 0.16) : accent
+            if isActive, let tc = tab.themeColor { return tc.isLight ? Color(red: 0.08, green: 0.08, blue: 0.1) : .white }
+            return isLightBackdrop ? Color(red: 0.12, green: 0.14, blue: 0.18) : Color.white.opacity(0.92)
         }()
 
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+        Button(action: onSelect) {
+            ZStack(alignment: .topTrailing) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(badgeBg)
-                        .frame(width: 22, height: 22)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(tileBg)
+                        .frame(width: 40, height: 40)
+
                     if tab.isLoading {
                         ProgressView()
-                            .scaleEffect(0.5)
-                            .tint(badgeFG)
+                            .scaleEffect(0.6)
+                            .tint(tileFG)
                     } else if tab.isPrivate {
                         Image(systemName: "eye.slash.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(badgeFG)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(tileFG)
                     } else if tab.url == nil {
                         Image(systemName: "house.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(badgeFG)
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(tileFG)
                     } else {
                         Text(VerticalTabBadgeHelper.monogram(for: tab))
-                            .font(.system(size: 10.5, weight: .black, design: .monospaced))
-                            .foregroundStyle(badgeFG)
+                            .font(.system(size: 14.5, weight: .black, design: .monospaced))
+                            .foregroundStyle(tileFG)
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.black.opacity(isLightBackdrop ? 0.08 : 0.20), lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isActive ? accent : pillBorder, lineWidth: isActive ? 2.2 : 0.85)
                 )
+                .shadow(color: isActive ? accent.opacity(0.32) : shadowColor, radius: isActive ? 6 : 4, y: 2)
 
-                Spacer(minLength: 0)
-
-                if isActive {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(isLightBackdrop ? Color.black.opacity(0.48) : Color.white.opacity(0.65))
-                            .frame(width: 16, height: 16)
-                            .background(isLightBackdrop ? Color.black.opacity(0.06) : Color.white.opacity(0.10))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close Tab")
+                // Subtle color-coded group dot tucked on top-right corner
+                if let gColor = groupColor {
+                    Circle()
+                        .fill(gColor)
+                        .frame(width: 9, height: 9)
+                        .overlay(
+                            Circle()
+                                .stroke(isLightBackdrop ? Color.white : Color(red: 0.12, green: 0.12, blue: 0.14), lineWidth: 1.5)
+                        )
+                        .offset(x: 2.5, y: -2.5)
                 }
             }
-
-            Text(shortTitle)
-                .font(.system(size: 10, weight: isActive ? .bold : .semibold, design: .monospaced))
-                .foregroundStyle(titleColor)
-                .lineLimit(1)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBg)
-        .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .stroke(isActive ? accent : (isLightBackdrop ? Color.black.opacity(0.10) : Color.white.opacity(0.14)), lineWidth: isActive ? 1.8 : 0.75)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .shadow(color: isActive ? accent.opacity(0.28) : Color.black.opacity(isLightBackdrop ? 0.05 : 0.18), radius: isActive ? 5 : 2, y: 1)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab.title.isEmpty ? "Start Page" : tab.title)
         .contextMenu {
             if !manager.tabGroups.isEmpty {
                 Menu("Move to Group") {
