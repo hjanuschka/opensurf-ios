@@ -412,21 +412,24 @@ final class RunUntilBrowserTests: XCTestCase {
 
     func testVerticalTabsAutoLayoutForIPhoneDuoAndIPad() throws {
         // Standard portrait iPhone (iPhone 18 Pro = 402pt, iPhone 16 Pro Max = 440pt): hidden in .auto
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 402, preference: .auto), .hidden)
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 440, preference: .auto), .hidden)
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 402, windowHeight: 874, trailingSafeArea: 0, preference: .auto), .hidden)
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 440, windowHeight: 956, trailingSafeArea: 0, preference: .auto), .hidden)
 
-        // iPhone Duo Cover display (1398px @3x = 466pt): auto-shows compact 56pt rail, 1-tap expands to 180pt
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 466, preference: .auto), .compactRail(width: 56))
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 466, preference: .expanded), .expanded(width: 180))
+        // iPhone Duo Cover display (1398x2034 @3x = 466x678pt, 84pt trailing status-bar strip):
+        // Auto-fills the unused right-side strip below clock+Wi-Fi ring directly with Vertical Tabs!
+        XCTAssertEqual(
+            VerticalTabsLayout.resolve(mode: .auto, windowWidth: 466, windowHeight: 678, leadingSafeArea: 0, trailingSafeArea: 84, preference: .auto),
+            .duoTrailingDock(width: 84)
+        )
 
-        // iPhone Duo Unfolded (2007px @3x = 669pt) & iPad Pro (1024pt+): auto-shows expanded desktop sidebar
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 669, preference: .auto), .expanded(width: 200))
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 1024, preference: .auto), .expanded(width: 224))
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 1024, preference: .compact), .compactRail(width: 56))
+        // iPhone Duo Unfolded (2007x2853 @3x = 669x951pt) & iPad Pro (1024pt+): auto-shows expanded desktop sidebar
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 669, windowHeight: 951, trailingSafeArea: 0, preference: .auto), .expanded(width: 200))
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 1024, windowHeight: 1366, trailingSafeArea: 0, preference: .auto), .expanded(width: 224))
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .auto, windowWidth: 1024, windowHeight: 1366, trailingSafeArea: 0, preference: .compact), .compactRail(width: 56))
 
         // Explicit user overrides: .always works even on portrait iPhone, .off hides everywhere
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .always, windowWidth: 402, preference: .auto), .expanded(width: 172))
-        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .off, windowWidth: 1024, preference: .expanded), .hidden)
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .always, windowWidth: 402, windowHeight: 874, trailingSafeArea: 0, preference: .auto), .expanded(width: 172))
+        XCTAssertEqual(VerticalTabsLayout.resolve(mode: .off, windowWidth: 466, windowHeight: 678, trailingSafeArea: 84, preference: .auto), .hidden)
 
         // Codable migration: legacy settings JSON without verticalTabsMode defaults cleanly to .auto
         let legacyJSON = #"{"engine":"blink","searchEngine":"duckduckgo"}"#.data(using: .utf8)!

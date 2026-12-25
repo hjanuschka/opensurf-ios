@@ -226,12 +226,18 @@ public enum VerticalTabsPreference: String, Codable, Equatable {
 
 public enum VerticalTabsLayout: Equatable {
     case hidden
+    case duoTrailingDock(width: CGFloat)
     case compactRail(width: CGFloat)
     case expanded(width: CGFloat)
 
     public var isVisible: Bool {
         if case .hidden = self { return false }
         return true
+    }
+
+    public var isDuoTrailingDock: Bool {
+        if case .duoTrailingDock = self { return true }
+        return false
     }
 
     public var isExpanded: Bool {
@@ -242,32 +248,41 @@ public enum VerticalTabsLayout: Equatable {
     public var width: CGFloat {
         switch self {
         case .hidden: return 0
-        case .compactRail(let w), .expanded(let w): return w
+        case .duoTrailingDock(let w), .compactRail(let w), .expanded(let w): return w
         }
     }
 
     public static func resolve(
         mode: VerticalTabsMode,
         windowWidth: CGFloat,
+        windowHeight: CGFloat = 800,
+        leadingSafeArea: CGFloat = 0,
+        trailingSafeArea: CGFloat = 0,
         preference: VerticalTabsPreference
     ) -> VerticalTabsLayout {
         switch mode {
         case .off:
             return .hidden
         case .auto:
-            // Standard portrait iPhones (<= 440pt) stay uncluttered; iPhone Duo Cover (466pt),
-            // iPhone Duo Unfolded (669pt), Landscape, and iPad auto-enable Vertical Tabs.
+            // iPhone Duo Cover display: portrait viewport with dedicated ~84pt trailing safe-area
+            // strip holding the vertical status bar (clock + battery/Wi-Fi ring) at top.
+            // Fill the unused space below the clock+Wi-Fi ring directly with an always-on vertical tab dock!
+            if windowHeight >= windowWidth && trailingSafeArea >= 56 && leadingSafeArea < 24 {
+                return .duoTrailingDock(width: trailingSafeArea)
+            }
+            // Standard portrait iPhones (<= 440pt, no trailing dock strip) stay uncluttered.
             guard windowWidth >= 455 else { return .hidden }
             if windowWidth >= 580 {
                 if preference == .compact { return .compactRail(width: 56) }
                 return .expanded(width: windowWidth >= 900 ? 224 : 200)
             } else {
-                // iPhone Duo Cover (466pt): default to sleek 56pt vertical tab rail so web content
-                // retains full phone width, with 1-tap expand to 180pt desktop vertical sidebar.
                 if preference == .expanded { return .expanded(width: 180) }
                 return .compactRail(width: 56)
             }
         case .always:
+            if windowHeight >= windowWidth && trailingSafeArea >= 56 && leadingSafeArea < 24 && preference != .expanded {
+                return .duoTrailingDock(width: trailingSafeArea)
+            }
             if preference == .compact { return .compactRail(width: 56) }
             let w: CGFloat = windowWidth >= 900 ? 224 : (windowWidth >= 580 ? 200 : 172)
             return .expanded(width: w)

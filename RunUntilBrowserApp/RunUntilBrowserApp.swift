@@ -138,10 +138,11 @@ public struct RunUntilBrowserRootView: View {
                             showLibrarySheet = true
                         }
                     }
-                } else if arg == "--demo-duo-vertical-rail" || arg == "--demo-duo-vertical-expanded" {
+                } else if arg == "--demo-duo-vertical-rail" || arg == "--demo-duo-vertical-expanded" || arg == "--demo-duo-dock-hn" {
+                    let isHN = (arg == "--demo-duo-dock-hn")
                     let expand = (arg == "--demo-duo-vertical-expanded")
                     manager.settings.verticalTabsMode = .auto
-                    manager.settings.verticalTabsPreference = expand ? .expanded : .compact
+                    manager.settings.verticalTabsPreference = expand ? .expanded : .auto
                     Task { @MainActor in
                         let t1 = manager.newTab(url: URL(string: "https://en.wikipedia.org/wiki/Vienna")!, isPrivate: false)
                         manager.tabs = [t1]
@@ -153,8 +154,9 @@ public struct RunUntilBrowserRootView: View {
                         manager.assignTab(t2, toGroup: g1.id)
                         _ = manager.createTabGroup(name: "Docs", color: .blue, assigning: t3)
                         t4.groupID = nil
-                        manager.activeTabID = t1.id
-                        omniboxText = "https://en.wikipedia.org/wiki/Vienna"
+                        let active = isHN ? t2 : t1
+                        manager.activeTabID = active.id
+                        omniboxText = active.url?.absoluteString ?? ""
                     }
                 } else if arg == "--demo-scroll-tour" {
                     Task { @MainActor in
@@ -276,6 +278,7 @@ private struct ActiveTabObservedView: View {
     @Binding var showSiteInspectorSheet: Bool
     let onRequestTranslate: () -> Void
     @Binding var shareURL: URL?
+    @State private var measuredSafeInsets: EdgeInsets = EdgeInsets()
 
     private var accent: Color { tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
     private var useBottomOmnibox: Bool { hSizeClass == .compact && manager.settings.bottomAddressBar }
@@ -317,22 +320,35 @@ private struct ActiveTabObservedView: View {
                 .ignoresSafeArea()
                 .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
 
+            // Measure true window safeAreaInsets (including iPhone Duo's 84pt trailing vertical status-bar strip)
+            Color.clear
+                .onGeometryChange(for: EdgeInsets.self) { proxy in
+                    proxy.safeAreaInsets
+                } action: { newInsets in
+                    measuredSafeInsets = newInsets
+                }
+                .allowsHitTesting(false)
+
             GeometryReader { rootGeo in
-                let totalWindowWidth = rootGeo.size.width + rootGeo.safeAreaInsets.leading + rootGeo.safeAreaInsets.trailing
+                let trailingInset = measuredSafeInsets.trailing
+                let leadingInset = measuredSafeInsets.leading
+                let totalWindowWidth = rootGeo.size.width + leadingInset
+                let totalWindowHeight = rootGeo.size.height + measuredSafeInsets.top + measuredSafeInsets.bottom
                 let verticalLayout = VerticalTabsLayout.resolve(
                     mode: manager.settings.verticalTabsMode,
                     windowWidth: totalWindowWidth,
+                    windowHeight: totalWindowHeight,
+                    leadingSafeArea: leadingInset,
+                    trailingSafeArea: trailingInset,
                     preference: manager.settings.verticalTabsPreference
                 )
-                // On iPhone Duo Cover (< 580pt), keep the 56pt vertical rail pinned and slide the
-                // expanded 216pt desktop sidebar cleanly OVER the page so content never squishes!
-                // On iPhone Duo Unfolded (669pt) & iPad (1024pt+), pin the expanded sidebar side-by-side.
-                let overlayExpandedSidebar = verticalLayout.isExpanded && totalWindowWidth < 580
+                let showLeftSidebar = verticalLayout.isVisible && !verticalLayout.isDuoTrailingDock
+                let overlayExpandedSidebar = showLeftSidebar && verticalLayout.isExpanded && totalWindowWidth < 580
                 let showSidebarButton = !verticalLayout.isVisible && totalWindowWidth >= 455
 
                 ZStack(alignment: .leading) {
                     HStack(spacing: 0) {
-                        if verticalLayout.isVisible && !overlayExpandedSidebar {
+                        if showLeftSidebar && !overlayExpandedSidebar {
                             VerticalTabsSidebar(
                                 manager: manager,
                                 isExpanded: verticalLayout.isExpanded,
@@ -359,7 +375,7 @@ private struct ActiveTabObservedView: View {
                                 .frame(width: 1)
                                 .ignoresSafeArea(edges: [.top, .bottom])
                         } else if overlayExpandedSidebar {
-                            // Keep a 56pt spacer while the 216pt drawer slides over the left edge
+                            // Keep a 56pt spacer while the 218pt drawer slides over the left edge
                             // so the underlying web viewport never reflows or flashes.
                             Color.clear.frame(width: 56)
                         }
@@ -399,7 +415,7 @@ private struct ActiveTabObservedView: View {
 
                                         progressDivider
                                     }
-                                    .background(topChromeBg.ignoresSafeArea(edges: verticalLayout.isVisible ? [.top, .trailing] : [.top, .horizontal]))
+                                    .background(topChromeBg.ignoresSafeArea(edges: showLeftSidebar ? [.top, .trailing] : [.top, .horizontal]))
                                     .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
                                     .animation(.easeInOut(duration: 0.22), value: showCollapsedTopBar)
 
@@ -427,7 +443,7 @@ private struct ActiveTabObservedView: View {
                                     Color.clear.frame(height: 1)
                                 }
                             }
-                            .background(topChromeBg.ignoresSafeArea(edges: verticalLayout.isVisible ? [.top, .trailing] : [.top, .horizontal]))
+                            .background(topChromeBg.ignoresSafeArea(edges: showLeftSidebar ? [.top, .trailing] : [.top, .horizontal]))
                             .animation(.easeInOut(duration: 0.24), value: activeThemeColor)
 
                             if !useBottomOmnibox && omniboxFocused.wrappedValue {
@@ -586,7 +602,7 @@ private struct ActiveTabObservedView: View {
                                         systemImage: "sidebar.left"
                                     )
                                 }
-                                if verticalLayout.isVisible {
+                                if showLeftSidebar {
                                     Button {
                                         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
                                             manager.settings.verticalTabsPreference = verticalLayout.isExpanded ? .compact : .expanded
@@ -641,8 +657,9 @@ private struct ActiveTabObservedView: View {
                             }
                             .accessibilityLabel("Browser Menu")
                         }
+                        .frame(height: 36)
                         .padding(.vertical, 6)
-                        .background(BrowserTheme.surface.ignoresSafeArea(edges: verticalLayout.isVisible ? [.bottom, .trailing] : [.bottom, .horizontal]))
+                        .background(BrowserTheme.surface.ignoresSafeArea(edges: showLeftSidebar ? [.bottom, .trailing] : (verticalLayout.isDuoTrailingDock ? [.bottom, .leading] : [.bottom, .horizontal])))
                         .environment(\.colorScheme, .dark)
                         .gesture(
                             DragGesture(minimumDistance: 28, coordinateSpace: .local)
@@ -657,7 +674,31 @@ private struct ActiveTabObservedView: View {
                         )
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if case .duoTrailingDock(let dockWidth) = verticalLayout {
+                            DuoRightVerticalTabsDock(
+                                manager: manager,
+                                dockWidth: dockWidth,
+                                topSafeInset: measuredSafeInsets.top,
+                                isLightBackdrop: topChromeIsLight,
+                                hasThemeColor: activeThemeColor != nil,
+                                onSelectTab: { chosen in
+                                    manager.activeTabID = chosen.id
+                                    omniboxText = chosen.url?.absoluteString ?? ""
+                                },
+                                onNewTab: { isPrivate in
+                                    _ = manager.newTab(isPrivate: isPrivate)
+                                    omniboxText = ""
+                                },
+                                onOpenAllTabs: {
+                                    tab.captureThumbnail()
+                                    showTabsSheet = true
+                                }
+                            )
+                            .transition(.move(edge: .trailing))
+                        }
                     }
+                    .padding(.trailing, verticalLayout.isDuoTrailingDock ? 0 : trailingInset)
 
                     if overlayExpandedSidebar {
                         Color.black.opacity(0.38)
@@ -706,6 +747,7 @@ private struct ActiveTabObservedView: View {
                 }
                 .animation(.spring(response: 0.26, dampingFraction: 0.86), value: verticalLayout)
             }
+            .ignoresSafeArea(edges: .trailing)
 
             // Hardware Keyboard Shortcuts (iPad Magic Keyboard / External Keyboards)
             keyboardShortcutsBar
@@ -3039,6 +3081,318 @@ private struct VerticalTabRailItem: View {
             Button(action: onExpand) {
                 Label("Expand Vertical Tabs", systemImage: "sidebar.left")
             }
+            if !manager.tabGroups.isEmpty {
+                Menu("Move to Group") {
+                    ForEach(manager.tabGroups) { g in
+                        Button(g.name) {
+                            manager.assignTab(tab, toGroup: g.id)
+                        }
+                    }
+                    if tab.groupID != nil {
+                        Divider()
+                        Button("Remove from Group") {
+                            manager.assignTab(tab, toGroup: nil)
+                        }
+                    }
+                }
+            }
+            Button(role: .destructive, action: onClose) {
+                Label("Close Tab", systemImage: "xmark")
+            }
+        }
+    }
+}
+
+// MARK: - iPhone Duo Right-Side Smart Vertical Tabs Dock (Directly Below Clock + Wi-Fi Ring!)
+private struct DuoRightVerticalTabsDock: View {
+    @ObservedObject var manager: BrowserManager
+    let dockWidth: CGFloat
+    let topSafeInset: CGFloat
+    let isLightBackdrop: Bool
+    let hasThemeColor: Bool
+    let onSelectTab: (BrowserTab) -> Void
+    let onNewTab: (Bool) -> Void
+    let onOpenAllTabs: () -> Void
+
+    private var ungroupedTabs: [BrowserTab] {
+        let validGroupIDs = Set(manager.tabGroups.map(\.id))
+        return manager.tabs.filter { t in
+            guard let gid = t.groupID else { return true }
+            return !validGroupIDs.contains(gid)
+        }
+    }
+
+    private var separatorColor: Color {
+        isLightBackdrop ? Color.black.opacity(0.10) : Color.white.opacity(0.14)
+    }
+
+    private var dockTintBg: Color {
+        if isLightBackdrop {
+            return Color.black.opacity(0.035)
+        } else if hasThemeColor {
+            return Color.black.opacity(0.24)
+        } else {
+            return BrowserTheme.surface
+        }
+    }
+
+    private var subtleLabelColor: Color {
+        isLightBackdrop ? Color(red: 0.28, green: 0.30, blue: 0.34) : Color.white.opacity(0.72)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Reserve exact clearance for iPhone Duo's camera cutout + 09:41 clock + circular battery/Wi-Fi ring
+            Color.clear
+                .frame(height: max(120, 166 - topSafeInset))
+                .allowsHitTesting(false)
+
+            // Subtle divider separating the system status-bar zone from the interactive Vertical Tabs dock
+            Rectangle()
+                .fill(separatorColor)
+                .frame(height: 1)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+
+            // Always-on Vertical Tabs list right inside the unused right-side strip
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 7) {
+                    ForEach(manager.tabGroups) { group in
+                        let groupTabs = manager.tabs.filter { $0.groupID == group.id }
+                        if !groupTabs.isEmpty {
+                            VStack(spacing: 5) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        manager.toggleTabGroupCollapse(group.id)
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(group.color.color)
+                                            .frame(width: 6, height: 6)
+                                        Text(group.name.prefix(4).uppercased())
+                                            .font(.system(size: 8.5, weight: .black, design: .monospaced))
+                                            .foregroundStyle(isLightBackdrop ? Color(red: 0.10, green: 0.12, blue: 0.16) : group.color.color)
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                        Spacer(minLength: 0)
+                                        Image(systemName: group.isCollapsed ? "chevron.right" : "chevron.down")
+                                            .font(.system(size: 7.5, weight: .bold))
+                                            .foregroundStyle(subtleLabelColor)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3.5)
+                                    .background(group.color.color.opacity(isLightBackdrop ? 0.16 : 0.18))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                if !group.isCollapsed {
+                                    ForEach(groupTabs) { t in
+                                        DuoDockTabTile(
+                                            manager: manager,
+                                            tab: t,
+                                            groupColor: group.color.color,
+                                            isActive: t.id == manager.activeTabID,
+                                            isLightBackdrop: isLightBackdrop,
+                                            onSelect: { onSelectTab(t) },
+                                            onClose: { manager.closeTab(t) }
+                                        )
+                                    }
+                                }
+                            }
+                            .padding(4)
+                            .background(group.color.color.opacity(isLightBackdrop ? 0.08 : 0.10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(group.color.color.opacity(isLightBackdrop ? 0.34 : 0.32), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+
+                    ForEach(ungroupedTabs) { t in
+                        DuoDockTabTile(
+                            manager: manager,
+                            tab: t,
+                            groupColor: nil,
+                            isActive: t.id == manager.activeTabID,
+                            isLightBackdrop: isLightBackdrop,
+                            onSelect: { onSelectTab(t) },
+                            onClose: { manager.closeTab(t) }
+                        )
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(dockTintBg)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(separatorColor)
+                    .frame(width: 1)
+            }
+
+            // Bottom thumb-reach dock aligned to the exact pixel with the dark bottom navigation bar
+            VStack(spacing: 0) {
+                Rectangle().fill(BrowserTheme.border).frame(height: 1)
+                HStack(spacing: 6) {
+                    Button {
+                        onNewTab(false)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(BrowserTheme.bg)
+                            .frame(width: 33, height: 32)
+                            .background(BrowserTheme.amber)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .accessibilityLabel("New Tab")
+
+                    Button {
+                        onNewTab(true)
+                    } label: {
+                        Image(systemName: "eye.slash")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(BrowserTheme.purple)
+                            .frame(width: 33, height: 32)
+                            .background(BrowserTheme.purple.opacity(0.16))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(BrowserTheme.purple.opacity(0.38), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .accessibilityLabel("New Private Tab")
+                }
+                .frame(height: 36)
+                .padding(.vertical, 6)
+            }
+            .frame(maxWidth: .infinity)
+            .background(BrowserTheme.surface.ignoresSafeArea(edges: [.bottom, .trailing]))
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(BrowserTheme.border)
+                    .frame(width: 1)
+            }
+            .environment(\.colorScheme, .dark)
+        }
+        .frame(width: dockWidth)
+    }
+}
+
+private struct DuoDockTabTile: View {
+    @ObservedObject var manager: BrowserManager
+    @ObservedObject var tab: BrowserTab
+    let groupColor: Color?
+    let isActive: Bool
+    let isLightBackdrop: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    private var shortTitle: String {
+        if tab.isPrivate && tab.url == nil { return "Private" }
+        guard let host = tab.url?.host?.lowercased() else { return "Start" }
+        if host.contains("wikipedia") {
+            let t = tab.title.replacingOccurrences(of: " - Wikipedia", with: "")
+            return t.isEmpty ? "Wiki" : t
+        }
+        if host.contains("ycombinator") { return "HN" }
+        if host.contains("mozilla") { return "MDN" }
+        if host.contains("wpt.fyi") { return "WPT" }
+        if host.contains("kurier.at") { return "Kurier" }
+        if host.contains("krone.at") { return "Krone" }
+        var clean = host
+        for p in ["www.", "m.", "en.", "de."] where clean.hasPrefix(p) {
+            clean = String(clean.dropFirst(p.count))
+        }
+        return clean.components(separatedBy: ".").first?.capitalized ?? "Tab"
+    }
+
+    var body: some View {
+        let accent = groupColor ?? (tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber)
+        let cardBg: Color = {
+            if isLightBackdrop {
+                return isActive ? Color.white : Color.white.opacity(0.76)
+            } else {
+                return isActive ? BrowserTheme.card : Color.black.opacity(0.34)
+            }
+        }()
+        let titleColor: Color = isLightBackdrop
+            ? Color(red: 0.08, green: 0.09, blue: 0.12)
+            : Color.white.opacity(isActive ? 1.0 : 0.85)
+        let badgeBg: Color = {
+            if tab.isPrivate { return BrowserTheme.purple.opacity(0.22) }
+            if let tc = tab.themeColor { return tc.color }
+            return accent.opacity(isLightBackdrop ? 0.20 : 0.24)
+        }()
+        let badgeFG: Color = {
+            if tab.isPrivate { return BrowserTheme.purple }
+            if let tc = tab.themeColor { return tc.isLight ? Color(red: 0.08, green: 0.08, blue: 0.1) : .white }
+            return isLightBackdrop ? Color(red: 0.10, green: 0.12, blue: 0.16) : accent
+        }()
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(badgeBg)
+                        .frame(width: 22, height: 22)
+                    if tab.isLoading {
+                        ProgressView()
+                            .scaleEffect(0.5)
+                            .tint(badgeFG)
+                    } else if tab.isPrivate {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(badgeFG)
+                    } else if tab.url == nil {
+                        Image(systemName: "house.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(badgeFG)
+                    } else {
+                        Text(VerticalTabBadgeHelper.monogram(for: tab))
+                            .font(.system(size: 10.5, weight: .black, design: .monospaced))
+                            .foregroundStyle(badgeFG)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.black.opacity(isLightBackdrop ? 0.08 : 0.20), lineWidth: 0.75)
+                )
+
+                Spacer(minLength: 0)
+
+                if isActive {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(isLightBackdrop ? Color.black.opacity(0.48) : Color.white.opacity(0.65))
+                            .frame(width: 16, height: 16)
+                            .background(isLightBackdrop ? Color.black.opacity(0.06) : Color.white.opacity(0.10))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close Tab")
+                }
+            }
+
+            Text(shortTitle)
+                .font(.system(size: 10, weight: isActive ? .bold : .semibold, design: .monospaced))
+                .foregroundStyle(titleColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBg)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(isActive ? accent : (isLightBackdrop ? Color.black.opacity(0.10) : Color.white.opacity(0.14)), lineWidth: isActive ? 1.8 : 0.75)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .shadow(color: isActive ? accent.opacity(0.28) : Color.black.opacity(isLightBackdrop ? 0.05 : 0.18), radius: isActive ? 5 : 2, y: 1)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .contextMenu {
             if !manager.tabGroups.isEmpty {
                 Menu("Move to Group") {
                     ForEach(manager.tabGroups) { g in
