@@ -202,6 +202,79 @@ public struct SafetyCheckReport: Equatable {
     public var allProtected: Bool { passedCount == totalCount }
 }
 
+public enum VerticalTabsMode: String, CaseIterable, Identifiable, Codable {
+    case auto
+    case always
+    case off
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto (iPhone Duo & iPad)"
+        case .always: return "Always Show"
+        case .off: return "Off"
+        }
+    }
+}
+
+public enum VerticalTabsPreference: String, Codable, Equatable {
+    case auto
+    case compact
+    case expanded
+}
+
+public enum VerticalTabsLayout: Equatable {
+    case hidden
+    case compactRail(width: CGFloat)
+    case expanded(width: CGFloat)
+
+    public var isVisible: Bool {
+        if case .hidden = self { return false }
+        return true
+    }
+
+    public var isExpanded: Bool {
+        if case .expanded = self { return true }
+        return false
+    }
+
+    public var width: CGFloat {
+        switch self {
+        case .hidden: return 0
+        case .compactRail(let w), .expanded(let w): return w
+        }
+    }
+
+    public static func resolve(
+        mode: VerticalTabsMode,
+        windowWidth: CGFloat,
+        preference: VerticalTabsPreference
+    ) -> VerticalTabsLayout {
+        switch mode {
+        case .off:
+            return .hidden
+        case .auto:
+            // Standard portrait iPhones (<= 440pt) stay uncluttered; iPhone Duo Cover (466pt),
+            // iPhone Duo Unfolded (669pt), Landscape, and iPad auto-enable Vertical Tabs.
+            guard windowWidth >= 455 else { return .hidden }
+            if windowWidth >= 580 {
+                if preference == .compact { return .compactRail(width: 56) }
+                return .expanded(width: windowWidth >= 900 ? 224 : 200)
+            } else {
+                // iPhone Duo Cover (466pt): default to sleek 56pt vertical tab rail so web content
+                // retains full phone width, with 1-tap expand to 180pt desktop vertical sidebar.
+                if preference == .expanded { return .expanded(width: 180) }
+                return .compactRail(width: 56)
+            }
+        case .always:
+            if preference == .compact { return .compactRail(width: 56) }
+            let w: CGFloat = windowWidth >= 900 ? 224 : (windowWidth >= 580 ? 200 : 172)
+            return .expanded(width: w)
+        }
+    }
+}
+
 public struct BrowserSettings: Codable, Equatable {
     public var engine: BrowserEngineChoice = .blink
     public var searchEngine: EUSearchEngine = .duckduckgo
@@ -210,6 +283,8 @@ public struct BrowserSettings: Codable, Equatable {
     public var hideCookieBanners: Bool = true
     public var httpsFirst: Bool = true
     public var bottomAddressBar: Bool = false
+    public var verticalTabsMode: VerticalTabsMode = .auto
+    public var verticalTabsPreference: VerticalTabsPreference = .auto
     public var developerToolsOptIn: Bool = false
     public var extensionsOptIn: Bool = false
     public var engineCompareSplitMode: Bool = false
@@ -223,6 +298,8 @@ public struct BrowserSettings: Codable, Equatable {
         hideCookieBanners: Bool = true,
         httpsFirst: Bool = true,
         bottomAddressBar: Bool = false,
+        verticalTabsMode: VerticalTabsMode = .auto,
+        verticalTabsPreference: VerticalTabsPreference = .auto,
         developerToolsOptIn: Bool = false,
         extensionsOptIn: Bool = false,
         engineCompareSplitMode: Bool = false,
@@ -235,6 +312,8 @@ public struct BrowserSettings: Codable, Equatable {
         self.hideCookieBanners = hideCookieBanners
         self.httpsFirst = httpsFirst
         self.bottomAddressBar = bottomAddressBar
+        self.verticalTabsMode = verticalTabsMode
+        self.verticalTabsPreference = verticalTabsPreference
         self.developerToolsOptIn = developerToolsOptIn
         self.extensionsOptIn = extensionsOptIn
         self.engineCompareSplitMode = engineCompareSplitMode
@@ -243,6 +322,7 @@ public struct BrowserSettings: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case engine, searchEngine, blockThirdPartyCookies, adBlockerEnabled, hideCookieBanners, httpsFirst, bottomAddressBar
+        case verticalTabsMode, verticalTabsPreference
         case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode, iCloudSyncEnabled
     }
 
@@ -255,6 +335,8 @@ public struct BrowserSettings: Codable, Equatable {
         hideCookieBanners = try c.decodeIfPresent(Bool.self, forKey: .hideCookieBanners) ?? true
         httpsFirst = try c.decodeIfPresent(Bool.self, forKey: .httpsFirst) ?? true
         bottomAddressBar = try c.decodeIfPresent(Bool.self, forKey: .bottomAddressBar) ?? false
+        verticalTabsMode = try c.decodeIfPresent(VerticalTabsMode.self, forKey: .verticalTabsMode) ?? .auto
+        verticalTabsPreference = try c.decodeIfPresent(VerticalTabsPreference.self, forKey: .verticalTabsPreference) ?? .auto
         developerToolsOptIn = try c.decodeIfPresent(Bool.self, forKey: .developerToolsOptIn) ?? false
         extensionsOptIn = try c.decodeIfPresent(Bool.self, forKey: .extensionsOptIn) ?? false
         engineCompareSplitMode = try c.decodeIfPresent(Bool.self, forKey: .engineCompareSplitMode) ?? false
