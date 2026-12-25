@@ -2,6 +2,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import ChromiumWebKit
+#if canImport(Translation)
+import Translation
+#endif
 
 // MARK: - RunUntil Browser Theme Tokens
 private enum BrowserTheme {
@@ -39,9 +42,12 @@ public struct RunUntilBrowserRootView: View {
 
     @State private var showTabsSheet: Bool = false
     @State private var showLibrarySheet: Bool = false
+    @State private var librarySegment: Int = 0
     @State private var showSettingsSheet: Bool = false
     @State private var showDevToolsSheet: Bool = false
     @State private var showSiteInspectorSheet: Bool = false
+    @State private var showTranslateSheet: Bool = false
+    @State private var translateText: String = ""
     @State private var shareURL: URL? = nil
     @State private var didApplyLaunchArgs: Bool = false
 
@@ -58,9 +64,20 @@ public struct RunUntilBrowserRootView: View {
             omniboxFocused: $omniboxFocused,
             showTabsSheet: $showTabsSheet,
             showLibrarySheet: $showLibrarySheet,
+            librarySegment: $librarySegment,
             showSettingsSheet: $showSettingsSheet,
             showDevToolsSheet: $showDevToolsSheet,
             showSiteInspectorSheet: $showSiteInspectorSheet,
+            onRequestTranslate: {
+                activeTab.extractTextForTranslation { extracted in
+                    if let extracted, !extracted.isEmpty {
+                        translateText = extracted
+                        showTranslateSheet = true
+                    } else {
+                        manager.showToast("No readable text found to translate")
+                    }
+                }
+            },
             shareURL: $shareURL
         )
         .onOpenURL { incomingURL in
@@ -111,9 +128,24 @@ public struct RunUntilBrowserRootView: View {
             }
         }
         .sheet(isPresented: $showSiteInspectorSheet) {
-            SiteInspectorSheet(manager: manager, tab: activeTab) {
-                showSiteInspectorSheet = false
-            }
+            SiteInspectorSheet(
+                manager: manager,
+                tab: activeTab,
+                onTranslate: {
+                    showSiteInspectorSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        activeTab.extractTextForTranslation { extracted in
+                            if let extracted, !extracted.isEmpty {
+                                translateText = extracted
+                                showTranslateSheet = true
+                            } else {
+                                manager.showToast("No readable text found to translate")
+                            }
+                        }
+                    }
+                },
+                onClose: { showSiteInspectorSheet = false }
+            )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -126,11 +158,20 @@ public struct RunUntilBrowserRootView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showLibrarySheet) {
-            LibrarySheet(manager: manager) { chosenURL in
-                showLibrarySheet = false
-                omniboxText = chosenURL.absoluteString
-                manager.loadURL(chosenURL)
-            }
+            LibrarySheet(
+                manager: manager,
+                initialSegment: librarySegment,
+                onOpen: { chosenURL in
+                    showLibrarySheet = false
+                    omniboxText = chosenURL.absoluteString
+                    manager.loadURL(chosenURL)
+                },
+                onOpenOffline: { entry in
+                    showLibrarySheet = false
+                    omniboxText = entry.originalURLString
+                    manager.openOfflinePage(entry)
+                }
+            )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -165,6 +206,9 @@ public struct RunUntilBrowserRootView: View {
                     .presentationDetents([.medium, .large])
             }
         }
+        #if canImport(Translation)
+        .translationPresentation(isPresented: $showTranslateSheet, text: translateText)
+        #endif
     }
 }
 
@@ -177,9 +221,11 @@ private struct ActiveTabObservedView: View {
     var omniboxFocused: FocusState<Bool>.Binding
     @Binding var showTabsSheet: Bool
     @Binding var showLibrarySheet: Bool
+    @Binding var librarySegment: Int
     @Binding var showSettingsSheet: Bool
     @Binding var showDevToolsSheet: Bool
     @Binding var showSiteInspectorSheet: Bool
+    let onRequestTranslate: () -> Void
     @Binding var shareURL: URL?
 
     private var accent: Color { tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
@@ -411,6 +457,16 @@ private struct ActiveTabObservedView: View {
                                 manager.saveCurrentPageAsPDF()
                             } label: {
                                 Label("Save Page as PDF", systemImage: "doc.richtext")
+                            }
+                            Button {
+                                manager.saveCurrentPageOffline()
+                            } label: {
+                                Label("Save Offline (Reading List)", systemImage: "arrow.down.doc")
+                            }
+                            Button {
+                                onRequestTranslate()
+                            } label: {
+                                Label("Translate Page (On-Device)", systemImage: "translate")
                             }
                             Button {
                                 tab.printCurrentPage()
@@ -650,6 +706,18 @@ private struct ActiveTabObservedView: View {
         .padding(.top, 8)
         .padding(.bottom, 7)
         .background(useBottomOmnibox ? BrowserTheme.surface : Color.clear)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                .onEnded { value in
+                    guard !omniboxFocused.wrappedValue,
+                          abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                    if value.translation.width < -34 {
+                        _ = manager.switchTab(offset: 1)
+                    } else if value.translation.width > 34 {
+                        _ = manager.switchTab(offset: -1)
+                    }
+                }
+        )
     }
 
     @ViewBuilder
@@ -1005,6 +1073,35 @@ private struct ActiveTabObservedView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(tab.isPrivate ? BrowserTheme.purple.opacity(0.45) : BrowserTheme.border, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
+                // Quick-Action Pills (Chrome-style fast start shortcuts)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        quickActionPill("eye.slash", "Private", BrowserTheme.purple) {
+                            _ = manager.newTab(isPrivate: true)
+                            omniboxText = ""
+                        }
+                        quickActionPill("bookmark", "Bookmarks", BrowserTheme.amber) {
+                            librarySegment = 0
+                            showLibrarySheet = true
+                        }
+                        quickActionPill("arrow.down.doc", "Offline (\(manager.offlinePages.count))", BrowserTheme.green) {
+                            librarySegment = 1
+                            showLibrarySheet = true
+                        }
+                        quickActionPill("arrow.down.circle", "Downloads", BrowserTheme.text) {
+                            librarySegment = 3
+                            showLibrarySheet = true
+                        }
+                        if !manager.recentlyClosedTabs.isEmpty {
+                            quickActionPill("arrow.uturn.backward", "Reopen", BrowserTheme.amber) {
+                                if let reopened = manager.reopenLastClosedTab() {
+                                    omniboxText = reopened.url?.absoluteString ?? ""
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Speed Dial Bookmarks Grid
                 HStack {
                     Text("BOOKMARKS")
@@ -1105,6 +1202,24 @@ private struct ActiveTabObservedView: View {
         }
     }
 
+    private func quickActionPill(_ symbol: String, _ label: String, _ color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(color)
+                Text(label)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.text)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(BrowserTheme.card)
+            .overlay(RoundedRectangle(cornerRadius: 999).stroke(color.opacity(0.35), lineWidth: 1))
+            .clipShape(Capsule())
+        }
+    }
+
     private func statPill(_ label: String, _ value: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
@@ -1120,11 +1235,14 @@ private struct ActiveTabObservedView: View {
     }
 }
 
-// MARK: - Multi-Tab Switcher Sheet
+// MARK: - Multi-Tab Switcher Sheet (with Color-Coded Tab Groups & Live Search)
 private struct TabsSwitcherSheet: View {
     @ObservedObject var manager: BrowserManager
     let onDone: () -> Void
     @State private var tabQuery: String = ""
+    @State private var showNewGroupAlert: Bool = false
+    @State private var newGroupName: String = ""
+    @State private var newGroupColor: TabGroupColor = .blue
 
     private var filteredTabs: [BrowserTab] {
         let q = tabQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1134,41 +1252,62 @@ private struct TabsSwitcherSheet: View {
         }
     }
 
+    private var ungroupedTabs: [BrowserTab] {
+        let validGroupIDs = Set(manager.tabGroups.map(\.id))
+        return filteredTabs.filter { t in
+            guard let gid = t.groupID else { return true }
+            return !validGroupIDs.contains(gid)
+        }
+    }
+
     var body: some View {
         ZStack {
             BrowserTheme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 8) {
                     Text("TABS (\(manager.tabs.count))")
                         .font(.system(.headline, design: .monospaced).weight(.bold))
                         .foregroundStyle(BrowserTheme.amber)
-                    Spacer()
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
                     if !manager.recentlyClosedTabs.isEmpty {
                         Button {
                             _ = manager.reopenLastClosedTab()
                             onDone()
                         } label: {
-                            Label("Reopen", systemImage: "arrow.uturn.backward")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(BrowserTheme.green)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
+                                .padding(7)
                                 .background(BrowserTheme.green.opacity(0.14))
                                 .clipShape(RoundedRectangle(cornerRadius: 7))
                         }
+                        .accessibilityLabel("Reopen Closed Tab")
                     }
+                    Button {
+                        newGroupName = ""
+                        showNewGroupAlert = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color(red: 0x60 / 255.0, green: 0xA5 / 255.0, blue: 0xFA / 255.0))
+                            .padding(7)
+                            .background(Color(red: 0x60 / 255.0, green: 0xA5 / 255.0, blue: 0xFA / 255.0).opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .accessibilityLabel("New Tab Group")
                     Button {
                         _ = manager.newTab(isPrivate: true)
                         onDone()
                     } label: {
-                        Label("Private", systemImage: "eye.slash")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        Image(systemName: "eye.slash")
+                            .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(BrowserTheme.purple)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
+                            .padding(7)
                             .background(BrowserTheme.purple.opacity(0.15))
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
+                    .accessibilityLabel("New Private Tab")
                     Button {
                         _ = manager.newTab(isPrivate: false)
                         onDone()
@@ -1181,10 +1320,12 @@ private struct TabsSwitcherSheet: View {
                             .background(BrowserTheme.amber)
                             .clipShape(RoundedRectangle(cornerRadius: 7))
                     }
+                    .fixedSize()
                     Button("Done", action: onDone)
                         .font(.system(.subheadline, design: .monospaced).weight(.bold))
                         .foregroundStyle(BrowserTheme.text)
-                        .padding(.leading, 6)
+                        .fixedSize()
+                        .padding(.leading, 2)
                 }
                 .padding(14)
                 .background(BrowserTheme.surface)
@@ -1218,19 +1359,92 @@ private struct TabsSwitcherSheet: View {
                 Rectangle().fill(BrowserTheme.border).frame(height: 1)
 
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                        ForEach(filteredTabs) { tab in
-                            TabCard(
-                                tab: tab,
-                                isActive: tab.id == manager.activeTabID,
-                                onSelect: {
-                                    manager.activeTabID = tab.id
-                                    onDone()
-                                },
-                                onClose: {
-                                    manager.closeTab(tab)
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Color-Coded Tab Groups
+                        ForEach(manager.tabGroups) { group in
+                            let groupTabs = filteredTabs.filter { $0.groupID == group.id }
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(group.color.color)
+                                        .frame(width: 10, height: 10)
+                                    Text("\(group.name.uppercased()) (\(groupTabs.count))")
+                                        .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                        .foregroundStyle(group.color.color)
+                                    Spacer()
+                                    Button {
+                                        manager.toggleTabGroupCollapse(group.id)
+                                    } label: {
+                                        Image(systemName: group.isCollapsed ? "chevron.down" : "chevron.up")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(BrowserTheme.dim)
+                                    }
+                                    Menu {
+                                        Button {
+                                            let nt = manager.newTab(isPrivate: false)
+                                            manager.assignTab(nt, toGroup: group.id)
+                                            onDone()
+                                        } label: {
+                                            Label("New Tab in Group", systemImage: "plus")
+                                        }
+                                        Button(role: .destructive) {
+                                            manager.deleteTabGroup(group.id)
+                                        } label: {
+                                            Label("Ungroup & Delete", systemImage: "trash")
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                            .font(.caption)
+                                            .foregroundStyle(BrowserTheme.dim)
+                                    }
                                 }
-                            )
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(group.color.color.opacity(0.10))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(group.color.color.opacity(0.35), lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                                if !group.isCollapsed && !groupTabs.isEmpty {
+                                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                                        ForEach(groupTabs) { tab in
+                                            TabCard(
+                                                manager: manager,
+                                                tab: tab,
+                                                groupColor: group.color.color,
+                                                isActive: tab.id == manager.activeTabID,
+                                                onSelect: {
+                                                    manager.activeTabID = tab.id
+                                                    onDone()
+                                                },
+                                                onClose: {
+                                                    manager.closeTab(tab)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Ungrouped Tabs
+                        if !ungroupedTabs.isEmpty {
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                                ForEach(ungroupedTabs) { tab in
+                                    TabCard(
+                                        manager: manager,
+                                        tab: tab,
+                                        groupColor: nil,
+                                        isActive: tab.id == manager.activeTabID,
+                                        onSelect: {
+                                            manager.activeTabID = tab.id
+                                            onDone()
+                                        },
+                                        onClose: {
+                                            manager.closeTab(tab)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                     .padding(14)
@@ -1238,17 +1452,56 @@ private struct TabsSwitcherSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showNewGroupAlert) {
+            NavigationStack {
+                Form {
+                    Section("Group Name") {
+                        TextField("e.g. Work, Travel, Reading", text: $newGroupName)
+                    }
+                    Section("Color") {
+                        Picker("Accent", selection: $newGroupColor) {
+                            ForEach(TabGroupColor.allCases) { c in
+                                HStack {
+                                    Circle().fill(c.color).frame(width: 10, height: 10)
+                                    Text(c.displayName)
+                                }.tag(c)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    }
+                }
+                .navigationTitle("New Tab Group")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showNewGroupAlert = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Create") {
+                            _ = manager.createTabGroup(name: newGroupName, color: newGroupColor, assigning: manager.activeTab)
+                            showNewGroupAlert = false
+                        }
+                        .foregroundStyle(BrowserTheme.amber)
+                        .fontWeight(.bold)
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+            .presentationDetents([.medium])
+        }
     }
 }
 
 private struct TabCard: View {
+    @ObservedObject var manager: BrowserManager
     @ObservedObject var tab: BrowserTab
+    let groupColor: Color?
     let isActive: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
 
     var body: some View {
-        let accent = tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber
+        let accent = groupColor ?? (tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber)
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
@@ -1295,15 +1548,50 @@ private struct TabCard: View {
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(isActive ? accent : BrowserTheme.border, lineWidth: isActive ? 2 : 1))
             .clipShape(RoundedRectangle(cornerRadius: 11))
         }
+        .contextMenu {
+            if !manager.tabGroups.isEmpty {
+                Menu("Move to Group") {
+                    ForEach(manager.tabGroups) { g in
+                        Button(g.name) {
+                            manager.assignTab(tab, toGroup: g.id)
+                        }
+                    }
+                    if tab.groupID != nil {
+                        Divider()
+                        Button("Remove from Group") {
+                            manager.assignTab(tab, toGroup: nil)
+                        }
+                    }
+                }
+            }
+            Button(role: .destructive) {
+                onClose()
+            } label: {
+                Label("Close Tab", systemImage: "xmark")
+            }
+        }
     }
 }
 
-// MARK: - Bookmarks, History & Downloads Sheet
+// MARK: - Bookmarks, Offline Pages, History & Downloads Sheet
 private struct LibrarySheet: View {
     @ObservedObject var manager: BrowserManager
     let onOpen: (URL) -> Void
-    @State private var segment = 0
+    let onOpenOffline: (OfflinePageEntry) -> Void
+    @State private var segment: Int
     @State private var shareDownloadURL: URL? = nil
+
+    init(
+        manager: BrowserManager,
+        initialSegment: Int = 0,
+        onOpen: @escaping (URL) -> Void,
+        onOpenOffline: @escaping (OfflinePageEntry) -> Void
+    ) {
+        self.manager = manager
+        self.onOpen = onOpen
+        self.onOpenOffline = onOpenOffline
+        self._segment = State(initialValue: initialSegment)
+    }
 
     var body: some View {
         ZStack {
@@ -1311,9 +1599,10 @@ private struct LibrarySheet: View {
             VStack(spacing: 0) {
                 HStack {
                     Picker("", selection: $segment) {
-                        Text("Bookmarks (\(manager.bookmarks.count))").tag(0)
-                        Text("History (\(manager.history.count))").tag(1)
-                        Text("Downloads (\(manager.downloads.count))").tag(2)
+                        Text("Bookmarks").tag(0)
+                        Text("Offline (\(manager.offlinePages.count))").tag(1)
+                        Text("History").tag(2)
+                        Text("Files (\(manager.downloads.count))").tag(3)
                     }
                     .pickerStyle(.segmented)
                 }
@@ -1348,6 +1637,54 @@ private struct LibrarySheet: View {
                     }
                     .scrollContentBackground(.hidden)
                 } else if segment == 1 {
+                    if manager.offlinePages.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "arrow.down.doc")
+                                .font(.largeTitle)
+                                .foregroundStyle(BrowserTheme.dim)
+                            Text("No Offline Pages Saved")
+                                .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                .foregroundStyle(BrowserTheme.text)
+                            Text("Tap the lock icon or menu → Save Offline to read articles without signal.")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.dim)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        List {
+                            ForEach(manager.offlinePages) { entry in
+                                Button {
+                                    onOpenOffline(entry)
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "arrow.down.doc.fill")
+                                            .foregroundStyle(BrowserTheme.green)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(entry.title)
+                                                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                                                .foregroundStyle(BrowserTheme.text)
+                                                .lineLimit(1)
+                                            Text("\(entry.formattedSize) · \(entry.originalURLString)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(BrowserTheme.dim)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                .listRowBackground(BrowserTheme.card)
+                            }
+                            .onDelete { offsets in
+                                for idx in offsets {
+                                    manager.removeOfflinePage(manager.offlinePages[idx])
+                                }
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
+                } else if segment == 2 {
                     VStack(spacing: 0) {
                         if !manager.history.isEmpty {
                             HStack {
@@ -1463,6 +1800,57 @@ private struct BrowserSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Safety Check") {
+                    let report = manager.lastSafetyCheck ?? manager.runSafetyCheck()
+                    HStack(spacing: 12) {
+                        Image(systemName: report.allProtected ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                            .font(.title2)
+                            .foregroundStyle(report.allProtected ? BrowserTheme.green : BrowserTheme.amber)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(report.allProtected ? "All \(report.totalCount) Protections Active" : "\(report.passedCount) of \(report.totalCount) Protections Active")
+                                .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                .foregroundStyle(BrowserTheme.text)
+                            Text("On-device security & privacy audit · Zero telemetry")
+                                .font(.caption2)
+                                .foregroundStyle(BrowserTheme.dim)
+                        }
+                    }
+                    .padding(.vertical, 2)
+
+                    ForEach(report.items) { item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.passed ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                .foregroundStyle(item.passed ? BrowserTheme.green : BrowserTheme.amber)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(BrowserTheme.text)
+                                Text(item.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(BrowserTheme.dim)
+                            }
+                        }
+                    }
+
+                    if !report.allProtected {
+                        Button {
+                            manager.enableAllSafetyProtections()
+                        } label: {
+                            Label("Enable All Protections", systemImage: "shield.lefthalf.filled")
+                                .foregroundStyle(BrowserTheme.amber)
+                                .fontWeight(.bold)
+                        }
+                    } else {
+                        Button {
+                            _ = manager.runSafetyCheck()
+                            manager.showToast("Safety Check: 5 / 5 Passed")
+                        } label: {
+                            Label("Check Again", systemImage: "arrow.clockwise")
+                                .foregroundStyle(BrowserTheme.green)
+                        }
+                    }
+                }
+
                 Section("Browser Engine") {
                     Picker("Active Engine", selection: Binding(
                         get: { manager.settings.engine },
@@ -1699,6 +2087,7 @@ private struct EngineComparePaneView: View {
 private struct SiteInspectorSheet: View {
     @ObservedObject var manager: BrowserManager
     @ObservedObject var tab: BrowserTab
+    let onTranslate: () -> Void
     let onClose: () -> Void
 
     private var isHTTPS: Bool { tab.url?.scheme?.lowercased() == "https" }
@@ -1771,6 +2160,18 @@ private struct SiteInspectorSheet: View {
                         onClose()
                     } label: {
                         Label("Save Page as PDF", systemImage: "doc.richtext")
+                    }
+                    Button {
+                        manager.saveCurrentPageOffline()
+                        onClose()
+                    } label: {
+                        Label("Save Offline (Reading List)", systemImage: "arrow.down.doc")
+                    }
+                    Button {
+                        onTranslate()
+                    } label: {
+                        Label("Translate Page (On-Device)", systemImage: "translate")
+                            .foregroundStyle(BrowserTheme.green)
                     }
                     Button {
                         onClose()

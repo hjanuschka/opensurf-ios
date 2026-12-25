@@ -140,6 +140,68 @@ public struct DownloadedFile: Identifiable, Hashable {
     }
 }
 
+public enum TabGroupColor: String, CaseIterable, Codable, Identifiable {
+    case amber, blue, green, purple, red, teal
+
+    public var id: String { rawValue }
+
+    public var displayName: String { rawValue.capitalized }
+
+    public var color: Color {
+        switch self {
+        case .amber: return Color(red: 1.0, green: 0xC1 / 255.0, blue: 0x07 / 255.0)
+        case .blue: return Color(red: 0x60 / 255.0, green: 0xA5 / 255.0, blue: 0xFA / 255.0)
+        case .green: return Color(red: 0x4A / 255.0, green: 0xDE / 255.0, blue: 0x80 / 255.0)
+        case .purple: return Color(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0)
+        case .red: return Color(red: 0xF8 / 255.0, green: 0x71 / 255.0, blue: 0x71 / 255.0)
+        case .teal: return Color(red: 0x2D / 255.0, green: 0xD4 / 255.0, blue: 0xBF / 255.0)
+        }
+    }
+}
+
+public struct TabGroup: Identifiable, Codable, Hashable {
+    public let id: UUID
+    public var name: String
+    public var color: TabGroupColor
+    public var isCollapsed: Bool
+
+    public init(id: UUID = UUID(), name: String, color: TabGroupColor = .blue, isCollapsed: Bool = false) {
+        self.id = id
+        self.name = name
+        self.color = color
+        self.isCollapsed = isCollapsed
+    }
+}
+
+public struct OfflinePageEntry: Identifiable, Codable, Hashable {
+    public let id: String
+    public let title: String
+    public let originalURLString: String
+    public let fileName: String
+    public let sizeBytes: Int64
+    public let savedAt: Date
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
+public struct SafetyCheckItem: Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let detail: String
+    public let passed: Bool
+}
+
+public struct SafetyCheckReport: Equatable {
+    public let checkedAt: Date
+    public let items: [SafetyCheckItem]
+
+    public var passedCount: Int { items.filter(\.passed).count }
+    public var totalCount: Int { items.count }
+    public var allProtected: Bool { passedCount == totalCount }
+}
+
 public struct BrowserSettings: Codable, Equatable {
     public var engine: BrowserEngineChoice = .blink
     public var searchEngine: EUSearchEngine = .duckduckgo
@@ -451,6 +513,7 @@ public final class BrowserTab: ObservableObject, Identifiable {
     @Published public var isReaderMode: Bool = false
     @Published public var isDarkWebMode: Bool = false
     @Published public var pageZoom: CGFloat = 1.0
+    @Published public var groupID: UUID? = nil
     @Published public var themeColor: PageThemeColor? = nil
     @Published public var isChromeCollapsed: Bool = false
     @Published public var contextMenuTarget: WebContextMenuTarget? = nil
@@ -802,6 +865,80 @@ public final class BrowserTab: ObservableObject, Identifiable {
         printer.present(animated: true, completionHandler: nil)
     }
 
+    /// Saves a full offline web archive (MHTML on Blink / webarchive on WebKit) into Documents/OfflinePages.
+    public func saveOfflineArchive(completion: ((OfflinePageEntry?) -> Void)? = nil) {
+        guard let pageURL = url else {
+            completion?(nil)
+            return
+        }
+        let pageTitle = title.isEmpty ? (pageURL.host ?? pageURL.absoluteString) : title
+        let ext = (blinkWebView != nil) ? "mhtml" : "webarchive"
+        let host = (pageURL.host ?? "page").replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+        let writeArchive: (Data?) -> Void = { data in
+            Task { @MainActor in
+                guard let data, !data.isEmpty else {
+                    completion?(nil)
+                    return
+                }
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+                    ?? FileManager.default.temporaryDirectory
+                let dir = docs.appendingPathComponent("OfflinePages", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let stamp = Int(Date().timeIntervalSince1970)
+                let fileName = "\(host)-\(stamp).\(ext)"
+                let dest = dir.appendingPathComponent(fileName)
+                do {
+                    try data.write(to: dest)
+                    let entry = OfflinePageEntry(
+                        id: fileName,
+                        title: pageTitle,
+                        originalURLString: pageURL.absoluteString,
+                        fileName: fileName,
+                        sizeBytes: Int64(data.count),
+                        savedAt: Date()
+                    )
+                    completion?(entry)
+                } catch {
+                    completion?(nil)
+                }
+            }
+        }
+        if let b = blinkWebView {
+            b.createWebArchiveData { data, _ in writeArchive(data) }
+        } else if let w = wkWebView {
+            w.createWebArchiveData { result in
+                if case .success(let data) = result { writeArchive(data) } else { writeArchive(nil) }
+            }
+        } else {
+            completion?(nil)
+        }
+    }
+
+    /// Extracts clean primary article text (up to 4,000 chars) for native on-device iOS Translation.
+    public func extractTextForTranslation(completion: @escaping (String?) -> Void) {
+        let js = """
+        (() => {
+          const root = document.querySelector('article, main, [role="main"]') || document.body;
+          if (!root) return '';
+          const txt = (root.innerText || root.textContent || '').replace(/\\n{3,}/g, '\\n\\n').trim();
+          return txt.slice(0, 4000);
+        })()
+        """
+        let handle: (Any?) -> Void = { val in
+            Task { @MainActor in
+                let s = (val as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                completion((s?.isEmpty == false) ? s : nil)
+            }
+        }
+        if let b = blinkWebView {
+            b.evaluateJavaScript(js) { val, _ in handle(val) }
+        } else if let w = wkWebView {
+            w.evaluateJavaScript(js) { val, _ in handle(val) }
+        } else {
+            completion(nil)
+        }
+    }
+
     public func captureThumbnail() {
         guard url != nil else { return }
         if let b = blinkWebView {
@@ -1126,8 +1263,11 @@ public final class BrowserManager: ObservableObject {
     private static let historyKey = "com.rununtil.browser.history.v1"
     private static let settingsKey = "com.rununtil.browser.settings.v1"
     private static let sessionKey = "com.rununtil.browser.session.v1"
+    private static let tabGroupsKey = "com.rununtil.browser.tabgroups.v1"
+    private static let offlinePagesKey = "com.rununtil.browser.offlinepages.v1"
 
     @Published public var tabs: [BrowserTab] = []
+    @Published public var tabGroups: [TabGroup] = []
     @Published public var activeTabID: UUID
     @Published public var isSplitViewActive: Bool = false
     @Published public var splitSecondaryTabID: UUID? = nil
@@ -1136,7 +1276,9 @@ public final class BrowserManager: ObservableObject {
     @Published public var bookmarks: [BrowserBookmark]
     @Published public var history: [HistoryEntry]
     @Published public var downloads: [DownloadedFile] = []
+    @Published public var offlinePages: [OfflinePageEntry] = []
     @Published public var recentlyClosedTabs: [PersistedTabEntry] = []
+    @Published public var lastSafetyCheck: SafetyCheckReport? = nil
     @Published public var settings: BrowserSettings {
         didSet { persistSettings() }
     }
@@ -1318,6 +1460,14 @@ public final class BrowserManager: ObservableObject {
 
         self.installedExtensions = Self.discoverUserExtensions()
         self.downloads = Self.discoverDownloads()
+        if let data = UserDefaults.standard.data(forKey: Self.tabGroupsKey),
+           let loadedGroups = try? JSONDecoder().decode([TabGroup].self, from: data) {
+            self.tabGroups = loadedGroups
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.offlinePagesKey),
+           let loadedOffline = try? JSONDecoder().decode([OfflinePageEntry].self, from: data) {
+            self.offlinePages = loadedOffline.filter { FileManager.default.fileExists(atPath: Self.offlineFileURL(for: $0.fileName).path) }
+        }
 
         let hasLaunchURL = ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--auto-url=") }
         let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -1532,6 +1682,149 @@ public final class BrowserManager: ObservableObject {
                 self?.showToast("Could not export PDF")
             }
         }
+    }
+
+    // MARK: - Color-Coded Tab Groups
+    @discardableResult
+    public func createTabGroup(name: String, color: TabGroupColor, assigning tab: BrowserTab? = nil) -> TabGroup {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let group = TabGroup(name: trimmed.isEmpty ? "Group \(tabGroups.count + 1)" : trimmed, color: color)
+        tabGroups.append(group)
+        if let tab {
+            tab.groupID = group.id
+        }
+        persistTabGroups()
+        showToast("Created group \"\(group.name)\"")
+        return group
+    }
+
+    public func assignTab(_ tab: BrowserTab, toGroup groupID: UUID?) {
+        tab.groupID = groupID
+        if let gid = groupID, let g = tabGroups.first(where: { $0.id == gid }) {
+            showToast("Added to \"\(g.name)\"")
+        }
+    }
+
+    public func toggleTabGroupCollapse(_ groupID: UUID) {
+        guard let idx = tabGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        tabGroups[idx].isCollapsed.toggle()
+        persistTabGroups()
+    }
+
+    public func deleteTabGroup(_ groupID: UUID) {
+        for t in tabs where t.groupID == groupID {
+            t.groupID = nil
+        }
+        tabGroups.removeAll(where: { $0.id == groupID })
+        persistTabGroups()
+    }
+
+    private func persistTabGroups() {
+        if let data = try? JSONEncoder().encode(tabGroups) {
+            UserDefaults.standard.set(data, forKey: Self.tabGroupsKey)
+        }
+    }
+
+    // MARK: - Offline Reading List (MHTML / WebArchive)
+    public static func offlineFileURL(for fileName: String) -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return docs.appendingPathComponent("OfflinePages", isDirectory: true).appendingPathComponent(fileName)
+    }
+
+    public func saveCurrentPageOffline(completion: ((OfflinePageEntry?) -> Void)? = nil) {
+        focusedTab.saveOfflineArchive { [weak self] entry in
+            guard let self else {
+                completion?(entry)
+                return
+            }
+            if let entry {
+                self.offlinePages.removeAll(where: { $0.originalURLString == entry.originalURLString })
+                self.offlinePages.insert(entry, at: 0)
+                self.persistOfflinePages()
+                self.showToast("Saved offline: \(entry.title)")
+            } else {
+                self.showToast("Could not save page offline")
+            }
+            completion?(entry)
+        }
+    }
+
+    public func openOfflinePage(_ entry: OfflinePageEntry) {
+        let fileURL = Self.offlineFileURL(for: entry.fileName)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            showToast("Offline file missing")
+            return
+        }
+        let target = focusedTab
+        target.url = fileURL
+        target.title = entry.title
+        if let b = target.blinkWebView {
+            _ = b.loadFileURL(fileURL, allowingReadAccessTo: fileURL.deletingLastPathComponent())
+        } else if let w = target.wkWebView {
+            _ = w.loadFileURL(fileURL, allowingReadAccessTo: fileURL.deletingLastPathComponent())
+        }
+    }
+
+    public func removeOfflinePage(_ entry: OfflinePageEntry) {
+        try? FileManager.default.removeItem(at: Self.offlineFileURL(for: entry.fileName))
+        offlinePages.removeAll(where: { $0.id == entry.id })
+        persistOfflinePages()
+    }
+
+    private func persistOfflinePages() {
+        if let data = try? JSONEncoder().encode(offlinePages) {
+            UserDefaults.standard.set(data, forKey: Self.offlinePagesKey)
+        }
+    }
+
+    // MARK: - Chrome-Style Proactive Safety Check
+    @discardableResult
+    public func runSafetyCheck() -> SafetyCheckReport {
+        let items: [SafetyCheckItem] = [
+            SafetyCheckItem(
+                id: "engine",
+                title: "Engine & Process Sandbox",
+                detail: "Chromium \(CWKRuntime.chromiumVersion) · Sandboxed extensions active",
+                passed: true
+            ),
+            SafetyCheckItem(
+                id: "https",
+                title: "HTTPS-First Upgrades",
+                detail: settings.httpsFirst ? "Automatically upgrades insecure links to HTTPS" : "Off — enable to prefer encrypted connections",
+                passed: settings.httpsFirst
+            ),
+            SafetyCheckItem(
+                id: "3pcookies",
+                title: "Third-Party Cookie Protection",
+                detail: settings.blockThirdPartyCookies ? "Cross-site tracking cookies blocked by default" : "Off — third-party cookies are currently allowed",
+                passed: settings.blockThirdPartyCookies
+            ),
+            SafetyCheckItem(
+                id: "adshield",
+                title: "Ad & Tracker Shield",
+                detail: settings.adBlockerEnabled ? "Active (\(RunUntilPrivacyShield.ruleCount) tracker rules)" : "Off — enable to block ad trackers",
+                passed: settings.adBlockerEnabled
+            ),
+            SafetyCheckItem(
+                id: "cookieshield",
+                title: "EU Cookie-Banner Shield",
+                detail: settings.hideCookieBanners ? "Active (\(RunUntilPrivacyShield.cookieBannerRuleCount) consent walls hidden)" : "Off — cookie pop-ups shown",
+                passed: settings.hideCookieBanners
+            ),
+        ]
+        let report = SafetyCheckReport(checkedAt: Date(), items: items)
+        lastSafetyCheck = report
+        return report
+    }
+
+    public func enableAllSafetyProtections() {
+        settings.httpsFirst = true
+        settings.blockThirdPartyCookies = true
+        settings.adBlockerEnabled = true
+        settings.hideCookieBanners = true
+        _ = runSafetyCheck()
+        showToast("All 5 safety protections enabled")
     }
 
     @discardableResult

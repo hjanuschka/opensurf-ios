@@ -361,4 +361,52 @@ final class RunUntilBrowserTests: XCTestCase {
         XCTAssertEqual(reopened.url?.absoluteString, "https://orf.at/")
         XCTAssertFalse(reopened.isPrivate)
     }
+
+    func testChromeBigBrotherTabGroupsOfflineArchiveAndSafetyCheck() async throws {
+        let manager = BrowserManager()
+
+        // 1. Color-coded Tab Groups CRUD + collapse + ungroup
+        let tab = manager.activeTab
+        let group = manager.createTabGroup(name: "Research", color: .teal, assigning: tab)
+        XCTAssertEqual(tab.groupID, group.id)
+        XCTAssertFalse(group.isCollapsed)
+        manager.toggleTabGroupCollapse(group.id)
+        XCTAssertTrue(manager.tabGroups.first(where: { $0.id == group.id })?.isCollapsed == true)
+        manager.deleteTabGroup(group.id)
+        XCTAssertNil(tab.groupID)
+        XCTAssertFalse(manager.tabGroups.contains(where: { $0.id == group.id }))
+
+        // 2. Offline Reading List MHTML archive via CWKWebView.createWebArchiveData
+        let wv = try XCTUnwrap(tab.blinkWebView)
+        tab.url = URL(string: "https://example.com/offline-article")
+        tab.title = "Offline Test Article"
+        _ = wv.loadHTMLString("<!doctype html><html><body><article><h1>Vienna Offline</h1><p>Saved via MHTML.</p></article></body></html>", baseURL: tab.url)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+
+        let extracted: String? = await withCheckedContinuation { cont in
+            tab.extractTextForTranslation { cont.resume(returning: $0) }
+        }
+        XCTAssertTrue(extracted?.contains("Vienna Offline") == true)
+
+        let saved: OfflinePageEntry? = await withCheckedContinuation { cont in
+            manager.saveCurrentPageOffline { cont.resume(returning: $0) }
+        }
+        let offlineEntry = try XCTUnwrap(saved)
+        XCTAssertTrue(offlineEntry.fileName.hasSuffix(".mhtml"))
+        XCTAssertGreaterThan(offlineEntry.sizeBytes, 50)
+        XCTAssertTrue(manager.offlinePages.contains(where: { $0.id == offlineEntry.id }))
+        manager.removeOfflinePage(offlineEntry)
+        XCTAssertFalse(manager.offlinePages.contains(where: { $0.id == offlineEntry.id }))
+
+        // 3. Proactive Safety Check detects disabled shield & restores 5/5 protections
+        manager.settings.adBlockerEnabled = false
+        let degraded = manager.runSafetyCheck()
+        XCTAssertEqual(degraded.passedCount, 4)
+        XCTAssertFalse(degraded.allProtected)
+
+        manager.enableAllSafetyProtections()
+        let full = manager.runSafetyCheck()
+        XCTAssertEqual(full.passedCount, 5)
+        XCTAssertTrue(full.allProtected)
+    }
 }
