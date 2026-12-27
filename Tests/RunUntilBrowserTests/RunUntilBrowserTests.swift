@@ -456,4 +456,34 @@ final class RunUntilBrowserTests: XCTestCase {
             }
         }
     }
+
+    func testPrivateTabBiometricLockAndAppSwitcherPrivacyVeil() throws {
+        // 1. NSFaceIDUsageDescription is declared and allowed (zero forbidden keys)
+        let info = Bundle.main.infoDictionary ?? [:]
+        XCTAssertNotNil(info["NSFaceIDUsageDescription"] as? String)
+
+        // 2. Normal tab never shows the private veil; Private tab immediately blanks on .inactive & .background
+        let manager = BrowserManager()
+        XCTAssertTrue(manager.settings.lockPrivateTabsWithBiometrics)
+        XCTAssertFalse(manager.shouldShowPrivacyVeil(scenePhase: .active))
+        XCTAssertFalse(manager.shouldShowPrivacyVeil(scenePhase: .inactive))
+        XCTAssertFalse(manager.shouldShowPrivacyVeil(scenePhase: .background))
+
+        let priv = manager.newTab(isPrivate: true)
+        priv.url = URL(string: "https://private.example/")
+        XCTAssertFalse(manager.shouldShowPrivacyVeil(scenePhase: .active))
+        XCTAssertTrue(manager.shouldShowPrivacyVeil(scenePhase: .inactive), "Must blank App Switcher snapshot on .inactive")
+        XCTAssertTrue(manager.shouldShowPrivacyVeil(scenePhase: .background), "Must blank on .background")
+
+        // 3. Backgrounding locks private session and keeps veil up on return to .active until unlocked
+        manager.handleScenePhaseChange(.background)
+        XCTAssertTrue(manager.isPrivateSessionLocked)
+        XCTAssertNil(priv.thumbnail)
+        XCTAssertTrue(manager.shouldShowPrivacyVeil(scenePhase: .active))
+
+        // 4. Switching to a Normal tab exits the lock veil cleanly without exposing the Private tab
+        let normal = manager.switchToNormalTabOrCreate()
+        XCTAssertFalse(normal.isPrivate)
+        XCTAssertFalse(manager.shouldShowPrivacyVeil(scenePhase: .active))
+    }
 }

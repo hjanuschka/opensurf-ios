@@ -266,6 +266,7 @@ public struct RunUntilBrowserRootView: View {
 // Observes the active tab's @Published properties cleanly
 private struct ActiveTabObservedView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var manager: BrowserManager
     @ObservedObject var tab: BrowserTab
     @Binding var omniboxText: String
@@ -691,6 +692,30 @@ private struct ActiveTabObservedView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .allowsHitTesting(false)
                 .transition(.opacity)
+            }
+
+            // Opaque App Switcher Privacy Veil & Face ID / Passcode Lock for Private Tabs
+            if manager.shouldShowPrivacyVeil(scenePhase: scenePhase) {
+                PrivateBrowsingLockVeil(
+                    biometricLabel: manager.biometricLabel,
+                    biometricSymbol: manager.biometricSymbol,
+                    isInteractiveUnlock: scenePhase == .active && manager.isPrivateSessionLocked,
+                    isAuthenticating: manager.isAuthenticatingPrivateUnlock,
+                    onUnlock: { manager.unlockPrivateSession() },
+                    onSwitchToNormal: {
+                        let normal = manager.switchToNormalTabOrCreate()
+                        omniboxText = normal.url?.absoluteString ?? ""
+                    }
+                )
+                .ignoresSafeArea()
+                .transition(.opacity)
+                .zIndex(999)
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            manager.handleScenePhaseChange(newPhase)
+            if newPhase == .active && manager.isPrivateSessionLocked && manager.isDisplayingPrivateTab {
+                manager.unlockPrivateSession()
             }
         }
         .simultaneousGesture(
@@ -1858,14 +1883,23 @@ private struct TabCard: View {
     let onClose: () -> Void
 
     var body: some View {
+        let isLockedPrivate = tab.isPrivate && manager.settings.lockPrivateTabsWithBiometrics && manager.isPrivateSessionLocked
         let accent = groupColor ?? (tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber)
-        Button(action: onSelect) {
+        Button {
+            if isLockedPrivate {
+                manager.unlockPrivateSession { ok in
+                    if ok { onSelect() }
+                }
+            } else {
+                onSelect()
+            }
+        } label: {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    Image(systemName: tab.isPrivate ? "eye.slash.fill" : "globe")
+                    Image(systemName: isLockedPrivate ? "lock.fill" : (tab.isPrivate ? "eye.slash.fill" : "globe"))
                         .font(.caption2)
                         .foregroundStyle(accent)
-                    Text(tab.title.isEmpty ? "Start Page" : tab.title)
+                    Text(isLockedPrivate ? "Private Tab (Locked)" : (tab.title.isEmpty ? "Start Page" : tab.title))
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundStyle(BrowserTheme.text)
                         .lineLimit(1)
@@ -1880,7 +1914,18 @@ private struct TabCard: View {
                 .padding(.vertical, 8)
                 .background(BrowserTheme.surface)
 
-                if let thumb = tab.thumbnail {
+                if isLockedPrivate {
+                    VStack(spacing: 6) {
+                        Image(systemName: manager.biometricSymbol)
+                            .font(.title2)
+                            .foregroundStyle(BrowserTheme.purple)
+                        Text("Tap to Unlock")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(BrowserTheme.dim)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 112, maxHeight: 112)
+                    .background(BrowserTheme.bg)
+                } else if let thumb = tab.thumbnail {
                     Image(uiImage: thumb)
                         .resizable()
                         .scaledToFill()
@@ -2287,6 +2332,11 @@ private struct BrowserSettingsSheet: View {
                         .tint(BrowserTheme.amber)
                     Toggle("HTTPS-First Upgrades", isOn: $manager.settings.httpsFirst)
                         .tint(BrowserTheme.amber)
+                    Toggle("Lock Private Tabs (Face ID / Passcode)", isOn: $manager.settings.lockPrivateTabsWithBiometrics)
+                        .tint(BrowserTheme.purple)
+                    Text("Blanks Private Tabs in the iOS App Switcher immediately when leaving the app and requires Face ID, Touch ID, or Passcode on return.")
+                        .font(.caption2)
+                        .foregroundStyle(BrowserTheme.dim)
                     Button(role: .destructive) {
                         manager.clearAllWebsiteData()
                     } label: {
@@ -3489,5 +3539,82 @@ private struct DuoQuickTabIcon: View {
                 Label("Close Tab", systemImage: "xmark")
             }
         }
+    }
+}
+
+// MARK: - Opaque App Switcher Privacy Veil & Biometric Lock for Private Tabs
+private struct PrivateBrowsingLockVeil: View {
+    let biometricLabel: String
+    let biometricSymbol: String
+    let isInteractiveUnlock: Bool
+    let isAuthenticating: Bool
+    let onUnlock: () -> Void
+    let onSwitchToNormal: () -> Void
+
+    var body: some View {
+        ZStack {
+            // 100% opaque backdrop so zero pixels of any Private Tab appear in iOS App Switcher snapshots
+            LinearGradient(
+                colors: [
+                    Color(red: 0x0C / 255.0, green: 0x0B / 255.0, blue: 0x12 / 255.0),
+                    Color(red: 0x16 / 255.0, green: 0x12 / 255.0, blue: 0x24 / 255.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle()
+                        .fill(BrowserTheme.purple.opacity(0.16))
+                        .frame(width: 82, height: 82)
+                    Circle()
+                        .stroke(BrowserTheme.purple.opacity(0.50), lineWidth: 1.5)
+                        .frame(width: 82, height: 82)
+                    Image(systemName: isInteractiveUnlock ? biometricSymbol : "eye.slash.fill")
+                        .font(.system(size: 32, weight: .semibold))
+                        .foregroundStyle(BrowserTheme.purple)
+                }
+
+                Text("PRIVATE BROWSING")
+                    .font(.system(size: 16, weight: .black, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.text)
+                    .tracking(1.4)
+
+                Text(isInteractiveUnlock ? "Locked to protect your privacy" : "Screen hidden in App Switcher")
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(BrowserTheme.dim)
+
+                if isInteractiveUnlock {
+                    VStack(spacing: 10) {
+                        Button(action: onUnlock) {
+                            HStack(spacing: 8) {
+                                Image(systemName: biometricSymbol)
+                                    .font(.system(size: 15, weight: .bold))
+                                Text(isAuthenticating ? "Authenticating…" : "Unlock with \(biometricLabel)")
+                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            }
+                            .foregroundStyle(BrowserTheme.bg)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 12)
+                            .background(BrowserTheme.purple)
+                            .clipShape(Capsule())
+                        }
+                        .disabled(isAuthenticating)
+
+                        Button(action: onSwitchToNormal) {
+                            Text("Switch to Normal Tab")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(BrowserTheme.dim)
+                                .padding(.vertical, 6)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+            }
+            .padding(24)
+        }
+        .preferredColorScheme(.dark)
     }
 }

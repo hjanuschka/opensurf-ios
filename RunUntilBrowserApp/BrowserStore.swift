@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import SwiftUI
 import UIKit
 import WebKit
@@ -297,6 +298,7 @@ public struct BrowserSettings: Codable, Equatable {
     public var adBlockerEnabled: Bool = true
     public var hideCookieBanners: Bool = true
     public var httpsFirst: Bool = true
+    public var lockPrivateTabsWithBiometrics: Bool = true
     public var bottomAddressBar: Bool = false
     public var verticalTabsMode: VerticalTabsMode = .auto
     public var verticalTabsPreference: VerticalTabsPreference = .auto
@@ -312,6 +314,7 @@ public struct BrowserSettings: Codable, Equatable {
         adBlockerEnabled: Bool = true,
         hideCookieBanners: Bool = true,
         httpsFirst: Bool = true,
+        lockPrivateTabsWithBiometrics: Bool = true,
         bottomAddressBar: Bool = false,
         verticalTabsMode: VerticalTabsMode = .auto,
         verticalTabsPreference: VerticalTabsPreference = .auto,
@@ -326,6 +329,7 @@ public struct BrowserSettings: Codable, Equatable {
         self.adBlockerEnabled = adBlockerEnabled
         self.hideCookieBanners = hideCookieBanners
         self.httpsFirst = httpsFirst
+        self.lockPrivateTabsWithBiometrics = lockPrivateTabsWithBiometrics
         self.bottomAddressBar = bottomAddressBar
         self.verticalTabsMode = verticalTabsMode
         self.verticalTabsPreference = verticalTabsPreference
@@ -336,7 +340,7 @@ public struct BrowserSettings: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case engine, searchEngine, blockThirdPartyCookies, adBlockerEnabled, hideCookieBanners, httpsFirst, bottomAddressBar
+        case engine, searchEngine, blockThirdPartyCookies, adBlockerEnabled, hideCookieBanners, httpsFirst, lockPrivateTabsWithBiometrics, bottomAddressBar
         case verticalTabsMode, verticalTabsPreference
         case developerToolsOptIn, extensionsOptIn, engineCompareSplitMode, iCloudSyncEnabled
     }
@@ -349,6 +353,7 @@ public struct BrowserSettings: Codable, Equatable {
         adBlockerEnabled = try c.decodeIfPresent(Bool.self, forKey: .adBlockerEnabled) ?? true
         hideCookieBanners = try c.decodeIfPresent(Bool.self, forKey: .hideCookieBanners) ?? true
         httpsFirst = try c.decodeIfPresent(Bool.self, forKey: .httpsFirst) ?? true
+        lockPrivateTabsWithBiometrics = try c.decodeIfPresent(Bool.self, forKey: .lockPrivateTabsWithBiometrics) ?? true
         bottomAddressBar = try c.decodeIfPresent(Bool.self, forKey: .bottomAddressBar) ?? false
         verticalTabsMode = try c.decodeIfPresent(VerticalTabsMode.self, forKey: .verticalTabsMode) ?? .auto
         verticalTabsPreference = try c.decodeIfPresent(VerticalTabsPreference.self, forKey: .verticalTabsPreference) ?? .auto
@@ -1383,11 +1388,119 @@ public final class BrowserManager: ObservableObject {
     @Published public var enabledExtensionIDs: Set<String> = []
     @Published public var statusToast: String?
     @Published public var isInstallingExtension: Bool = false
+    @Published public var isPrivateSessionLocked: Bool = false
+    @Published public var isAuthenticatingPrivateUnlock: Bool = false
     public let cloudSync = CloudKitSyncEngine()
     private var deletedBookmarkIDs: Set<UUID> = []
 
     public var activeTab: BrowserTab {
         tabs.first(where: { $0.id == activeTabID }) ?? tabs[0]
+    }
+
+    public var hasPrivateTabs: Bool {
+        tabs.contains(where: \.isPrivate)
+    }
+
+    public var isDisplayingPrivateTab: Bool {
+        if activeTab.isPrivate { return true }
+        if isSplitViewActive, let sec = splitSecondaryTab, sec.isPrivate { return true }
+        return false
+    }
+
+    public var biometricLabel: String {
+        let ctx = LAContext()
+        var err: NSError?
+        if ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+            switch ctx.biometryType {
+            case .faceID: return "Face ID"
+            case .touchID: return "Touch ID"
+            case .opticID: return "Optic ID"
+            default: break
+            }
+        }
+        return "Passcode"
+    }
+
+    public var biometricSymbol: String {
+        let ctx = LAContext()
+        var err: NSError?
+        if ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) {
+            switch ctx.biometryType {
+            case .faceID: return "faceid"
+            case .touchID: return "touchid"
+            case .opticID: return "opticid"
+            default: break
+            }
+        }
+        return "lock.fill"
+    }
+
+    /// True whenever an opaque privacy veil must cover the screen so zero Private Tab content
+    /// leaks into the iOS App Switcher snapshot or appears before Face ID / Passcode unlock.
+    public func shouldShowPrivacyVeil(scenePhase: ScenePhase) -> Bool {
+        guard isDisplayingPrivateTab else { return false }
+        if scenePhase != .active { return true }
+        return settings.lockPrivateTabsWithBiometrics && isPrivateSessionLocked
+    }
+
+    /// Locks all Private Tabs and wipes cached private thumbnails when backgrounding.
+    public func handleScenePhaseChange(_ phase: ScenePhase) {
+        if phase == .background {
+            for t in tabs where t.isPrivate {
+                t.thumbnail = nil
+            }
+            if settings.lockPrivateTabsWithBiometrics && hasPrivateTabs {
+                isPrivateSessionLocked = true
+            }
+        }
+    }
+
+    public func unlockPrivateSession(completion: ((Bool) -> Void)? = nil) {
+        guard isPrivateSessionLocked else {
+            completion?(true)
+            return
+        }
+        guard !isAuthenticatingPrivateUnlock else { return }
+        isAuthenticatingPrivateUnlock = true
+
+        let ctx = LAContext()
+        ctx.localizedFallbackTitle = "Use Passcode"
+        var authError: NSError?
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            // Device / Simulator has no biometrics or passcode configured — unlock gracefully
+            isAuthenticatingPrivateUnlock = false
+            isPrivateSessionLocked = false
+            completion?(true)
+            return
+        }
+
+        ctx.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: "Unlock Private Browsing tabs in RunUntil Browser"
+        ) { [weak self] success, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isAuthenticatingPrivateUnlock = false
+                if success {
+                    self.isPrivateSessionLocked = false
+                    self.showToast("Private Tabs unlocked")
+                }
+                completion?(success)
+            }
+        }
+    }
+
+    @discardableResult
+    public func switchToNormalTabOrCreate() -> BrowserTab {
+        if let normal = tabs.first(where: { !$0.isPrivate }) {
+            activeTabID = normal.id
+            if isSplitViewActive, splitSecondaryTab?.isPrivate == true {
+                isSplitViewActive = false
+            }
+            return normal
+        }
+        isSplitViewActive = false
+        return newTab(isPrivate: false)
     }
 
     public var splitSecondaryTab: BrowserTab? {
