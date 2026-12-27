@@ -279,6 +279,9 @@ private struct ActiveTabObservedView: View {
     let onRequestTranslate: () -> Void
     @Binding var shareURL: URL?
     @State private var measuredSafeInsets: EdgeInsets = EdgeInsets()
+    @State private var edgeSwipeDir: Int = 0 // -1 = back (left edge), +1 = forward (right edge)
+    @State private var edgeSwipeProgress: CGFloat = 0
+    @State private var edgeSwipeHapticFired: Bool = false
 
     private var accent: Color { tab.isPrivate ? BrowserTheme.purple : BrowserTheme.amber }
     private var useBottomOmnibox: Bool { hSizeClass == .compact && manager.settings.bottomAddressBar }
@@ -668,7 +671,72 @@ private struct ActiveTabObservedView: View {
                     .padding(.bottom, 64)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
+            // Interactive Edge-Swipe Back / Forward floating chevron indicator
+            if edgeSwipeDir != 0 && edgeSwipeProgress > 0.05 {
+                HStack {
+                    if edgeSwipeDir == 1 { Spacer() }
+                    Image(systemName: edgeSwipeDir == -1 ? "chevron.backward" : "chevron.forward")
+                        .font(.system(size: 16, weight: .black))
+                        .foregroundStyle(edgeSwipeProgress >= 1.0 ? BrowserTheme.bg : BrowserTheme.text)
+                        .frame(width: 42, height: 42)
+                        .background(edgeSwipeProgress >= 1.0 ? accent : BrowserTheme.card.opacity(0.92))
+                        .overlay(Circle().stroke(accent.opacity(0.75), lineWidth: 1.5))
+                        .clipShape(Circle())
+                        .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                        .scaleEffect(0.78 + 0.28 * min(edgeSwipeProgress, 1.0))
+                        .padding(.horizontal, 14)
+                    if edgeSwipeDir == -1 { Spacer() }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16, coordinateSpace: .global)
+                .onChanged { value in
+                    guard tab.url != nil, !omniboxFocused.wrappedValue else { return }
+                    let startX = value.startLocation.x
+                    let screenW = UIScreen.main.bounds.width
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > abs(dy) * 1.35 else { return }
+                    if startX <= 26 && dx > 12 && tab.canGoBack {
+                        let p = min(max((dx - 12) / 76.0, 0), 1.15)
+                        edgeSwipeDir = -1
+                        edgeSwipeProgress = p
+                        if p >= 1.0 && !edgeSwipeHapticFired {
+                            edgeSwipeHapticFired = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    } else if startX >= (screenW - 26) && dx < -12 && tab.canGoForward {
+                        let p = min(max((-dx - 12) / 76.0, 0), 1.15)
+                        edgeSwipeDir = 1
+                        edgeSwipeProgress = p
+                        if p >= 1.0 && !edgeSwipeHapticFired {
+                            edgeSwipeHapticFired = true
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    let dir = edgeSwipeDir
+                    let committed = edgeSwipeProgress >= 1.0
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        edgeSwipeDir = 0
+                        edgeSwipeProgress = 0
+                        edgeSwipeHapticFired = false
+                    }
+                    if committed {
+                        if dir == -1 && tab.canGoBack {
+                            manager.goBackActive()
+                        } else if dir == 1 && tab.canGoForward {
+                            manager.goForwardActive()
+                        }
+                    }
+                }
+        )
         .preferredColorScheme(topChromeIsLight ? .light : .dark)
         .confirmationDialog(
             tab.contextMenuTarget?.title ?? "Link Actions",
