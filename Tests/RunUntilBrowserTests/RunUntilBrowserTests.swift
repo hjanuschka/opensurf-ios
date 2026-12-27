@@ -437,4 +437,23 @@ final class RunUntilBrowserTests: XCTestCase {
         XCTAssertEqual(decoded.verticalTabsMode, .auto)
         XCTAssertEqual(decoded.verticalTabsPreference, .auto)
     }
+
+    func testAll24OfficialEULanguagesLocalizedInAppBundle() throws {
+        let bundle = Bundle.main
+        let expectedLocales = [
+            "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "ga", "hr",
+            "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "sk", "sl", "sv"
+        ]
+        for lang in expectedLocales {
+            let lprojPath = bundle.path(forResource: lang, ofType: "lproj")
+            XCTAssertNotNil(lprojPath, "Missing compiled .lproj bundle for EU official language: \(lang)")
+            if let lprojPath, let langBundle = Bundle(path: lprojPath) {
+                let localized = langBundle.localizedString(forKey: "Settings & Privacy", value: nil, table: nil)
+                XCTAssertFalse(localized.isEmpty, "Empty localization for \(lang)")
+                if lang == "de" { XCTAssertEqual(localized, "Einstellungen & Datenschutz") }
+                if lang == "fr" { XCTAssertEqual(localized, "Réglages et confidentialité") }
+                if lang == "pl" { XCTAssertEqual(localized, "Ustawienia i prywatność") }
+            }
+        }
+    }
 }
